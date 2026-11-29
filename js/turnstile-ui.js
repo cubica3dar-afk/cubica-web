@@ -53,6 +53,7 @@
     return token;
   }
   function friendlyError(code,retryAfter){
+    if(code==="order_checkout_maintenance")return "Las compras están temporalmente cerradas por mantenimiento. Tus productos siguen en el carrito. Si ya confirmaste un pedido, conservá su comprobante y consultá su estado antes de volver a comprar.";
     if(code==="order_rate_limit")return `Se realizaron demasiados intentos. Esperá ${Math.max(1,Math.ceil((Number(retryAfter)||60)/60))} minuto(s) y volvé a intentar.`;
     if(code==="turnstile_expired_or_used")return "La verificación venció o ya fue utilizada. Completala nuevamente.";
     if(code==="order_turnstile_replayed")return "La verificación ya fue utilizada. Completala nuevamente.";
