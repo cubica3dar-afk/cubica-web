@@ -13,7 +13,8 @@ end; $$;
 create table private.checkout_settings (
  singleton boolean primary key default true check(singleton), version integer not null default 1,
  bank jsonb not null default '{}', contact text not null default '', approved boolean not null default false,
- uber_enabled boolean not null default false
+ uber_enabled boolean not null default false,
+ transfer_instructions text not null default '' check(length(transfer_instructions)<=1500)
 );
 insert into private.checkout_settings default values;
 create table private.pickup_points (
@@ -30,6 +31,7 @@ create table private.order_commercial (
  transfer_reported boolean not null default false,
  pickup_id uuid references private.pickup_points(id), pickup_public jsonb, pickup_private text,
  release_pickup boolean not null default false,
+ payment_instructions jsonb check(payment_instructions is null or jsonb_typeof(payment_instructions)='object'),
  uber_status text not null default 'not_requested' check(uber_status in ('not_requested','pending_review','approved','rejected','dispatched')),
  uber_quote numeric(14,2) check(uber_quote>0), quote_version integer not null default 0,
  accepted_quote_version integer, uber_credited numeric(14,2) not null default 0,
@@ -47,9 +49,58 @@ alter table private.order_commercial enable row level security;
 alter table private.checkout_audit enable row level security;
 revoke all on private.checkout_settings,private.pickup_points,private.order_commercial,private.checkout_audit from public,anon,authenticated;
 
+-- Private append-only configuration history, separate from order actions.
+create table private.checkout_configuration_audit (
+ id bigint generated always as identity primary key,
+ actor uuid not null, created_at timestamptz not null default clock_timestamp(),
+ kind text not null check(kind in ('settings','pickup_point')), entity_id text not null,
+ action text not null check(action in ('create','update')),
+ previous_version integer not null, new_version integer not null,
+ previous_values jsonb, new_values jsonb not null, check(new_version=previous_version+1)
+);
+create index checkout_configuration_audit_filter on private.checkout_configuration_audit(kind,id desc);
+alter table private.checkout_configuration_audit enable row level security;
+revoke all on private.checkout_configuration_audit from public,anon,authenticated;
+revoke all on sequence private.checkout_configuration_audit_id_seq from public,anon,authenticated;
+create function private.audit_checkout_configuration() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if auth.uid() is null or not private.is_admin() then raise exception 'Administrador AAL2 requerido' using errcode='42501'; end if;
+ insert into private.checkout_configuration_audit(actor,kind,entity_id,action,previous_version,new_version,previous_values,new_values)
+ values(auth.uid(),case when tg_table_name='checkout_settings' then 'settings' else 'pickup_point' end,
+ case when tg_table_name='checkout_settings' then 'singleton' else to_jsonb(new)->>'id' end,
+ case when tg_op='INSERT' then 'create' else 'update' end,
+ case when tg_op='INSERT' then 0 else old.version end,new.version,
+ case when tg_op='INSERT' then null else to_jsonb(old) end,to_jsonb(new));
+ return new;
+end; $$;
+revoke all on function private.audit_checkout_configuration() from public,anon,authenticated;
+create trigger checkout_settings_audit after update on private.checkout_settings for each row execute function private.audit_checkout_configuration();
+create trigger pickup_points_audit after insert or update on private.pickup_points for each row execute function private.audit_checkout_configuration();
+create function private.preserve_checkout_payment_instructions() returns trigger language plpgsql set search_path='' as $$
+begin
+ if new.payment_instructions is distinct from old.payment_instructions then raise exception 'Instrucciones originales inmutables' using errcode='42501'; end if;
+ return new;
+end; $$;
+revoke all on function private.preserve_checkout_payment_instructions() from public,anon,authenticated;
+create trigger checkout_payment_instructions_immutable before update on private.order_commercial for each row execute function private.preserve_checkout_payment_instructions();
+create function public.admin_checkout_configuration_history(p_kind text default null,p_action text default null,p_before bigint default null,p_limit integer default 25) returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare result jsonb;
+begin
+ if auth.uid() is null or not private.is_admin() then raise exception 'Administrador AAL2 requerido' using errcode='42501'; end if;
+ if p_limit is null or p_limit not between 1 and 50 or (p_kind is not null and p_kind not in ('settings','pickup_point')) or (p_action is not null and p_action not in ('create','update')) then raise exception 'Filtro inválido'; end if;
+ with page as (select * from private.checkout_configuration_audit
+ where (p_kind is null or kind=p_kind) and (p_action is null or action=p_action) and (p_before is null or id<p_before)
+ order by id desc limit p_limit+1), numbered as (select *,row_number() over(order by id desc) rn from page)
+ select jsonb_build_object('items',coalesce(jsonb_agg(to_jsonb(n)-'rn' order by id desc) filter(where rn<=p_limit),'[]'::jsonb),
+ 'has_more',count(*)>p_limit,'next_before',min(id) filter(where rn<=p_limit)) into result from numbered n;
+ return result;
+end; $$;
+revoke all on function public.admin_checkout_configuration_history(text,text,bigint,integer) from public,anon,authenticated;
+grant execute on function public.admin_checkout_configuration_history(text,text,bigint,integer) to authenticated;
+
 create function public.get_checkout_options() returns jsonb language sql stable security definer set search_path='' as $$
  select jsonb_build_object('version',s.version,'ready',s.approved,'bank',case when s.approved then s.bank else '{}'::jsonb end,
- 'contact',case when s.approved then s.contact else '' end,'uber_enabled',s.approved and s.uber_enabled,'uber_limit',20000,
+ 'contact',case when s.approved then s.contact else '' end,'transfer_instructions',case when s.approved then s.transfer_instructions else '' end,'uber_enabled',s.approved and s.uber_enabled,'uber_limit',20000,
  'pickup_points',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name,'description',description,'instructions',public_instructions) order by name,id) from private.pickup_points where enabled),'[]'::jsonb))
  from private.checkout_settings s;
 $$;
@@ -58,16 +109,16 @@ begin
  if auth.uid() is null or not private.is_admin() then raise exception 'Administrador AAL2 requerido' using errcode='42501'; end if;
  return jsonb_build_object('settings',(select to_jsonb(s) from private.checkout_settings s),'points',coalesce((select jsonb_agg(to_jsonb(p) order by name) from private.pickup_points p),'[]'::jsonb));
 end; $$;
-create function public.admin_save_checkout_settings(p_expected_version integer,p_bank jsonb,p_contact text,p_approved boolean,p_uber_enabled boolean) returns jsonb language plpgsql security definer set search_path='' as $$
+create function public.admin_save_checkout_settings(p_expected_version integer,p_bank jsonb,p_contact text,p_approved boolean,p_uber_enabled boolean,p_transfer_instructions text default '') returns jsonb language plpgsql security definer set search_path='' as $$
 declare s private.checkout_settings; b jsonb;
 begin
  if auth.uid() is null or not private.is_admin() then raise exception 'Administrador AAL2 requerido' using errcode='42501'; end if;
  select * into s from private.checkout_settings for update;
  if p_expected_version is distinct from s.version then raise exception 'Configuración modificada' using errcode='40001'; end if;
  b:=jsonb_build_object('cbu',btrim(coalesce(p_bank->>'cbu','')),'holder',btrim(coalesce(p_bank->>'holder','')),'bank',btrim(coalesce(p_bank->>'bank','')),'alias',btrim(coalesce(p_bank->>'alias','')));
- if length(b::text)>1000 or length(coalesce(p_contact,''))>300 then raise exception 'Datos demasiado largos'; end if;
+ if length(b::text)>1000 or length(coalesce(p_contact,''))>300 or length(coalesce(p_transfer_instructions,''))>1500 then raise exception 'Datos demasiado largos'; end if;
  if p_approved and ((b->>'cbu')!~'^[0-9]{22}$' or length(b->>'holder')<2 or length(b->>'bank')<2) then raise exception 'Completá y verificá CBU, titular y banco antes de aprobar'; end if;
- update private.checkout_settings set bank=b,contact=coalesce(p_contact,''),approved=coalesce(p_approved,false),uber_enabled=coalesce(p_uber_enabled,false),version=version+1;
+ update private.checkout_settings set bank=b,contact=coalesce(p_contact,''),transfer_instructions=coalesce(p_transfer_instructions,''),approved=coalesce(p_approved,false),uber_enabled=coalesce(p_uber_enabled,false),version=version+1;
  return public.admin_checkout_settings();
 end; $$;
 create function public.admin_save_pickup_point(p_id uuid,p_expected_version integer,p_data jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
@@ -129,8 +180,9 @@ begin
  reqhash:=md5(jsonb_build_object('customer',btrim(p_customer_name),'email',lower(btrim(p_customer_email)),'phone',p_phone,'payment',p_payment,'notes',p_notes,'items',p_items,'delivery',p_delivery)::text);
  insert into private.order_deliveries(order_id,request_id,request_hash,token_hash,mode,address,snapshot,charged_ars,logistics_status)
  values(oid,rid,reqhash,extensions.digest(token,'sha256'),mode,a,jsonb_build_object('checkout_version',1),case when mode='pickup' then 0 else null end,case when mode='pickup' then 'pickup_pending' else 'pending' end);
- insert into private.order_commercial(order_id,products_total,pickup_id,pickup_public,pickup_private,uber_status)
- values(oid,(result->>'total')::numeric,point.id,case when point.id is not null then jsonb_build_object('name',point.name,'description',point.description,'instructions',point.public_instructions) end,point.private_instructions,case when mode='uber' then 'pending_review' else 'not_requested' end);
+ insert into private.order_commercial(order_id,products_total,pickup_id,pickup_public,pickup_private,uber_status,payment_instructions)
+ values(oid,(result->>'total')::numeric,point.id,case when point.id is not null then jsonb_build_object('name',point.name,'description',point.description,'instructions',point.public_instructions) end,point.private_instructions,case when mode='uber' then 'pending_review' else 'not_requested' end,
+ jsonb_build_object('version',s.version,'bank',s.bank,'contact',s.contact,'transfer_instructions',s.transfer_instructions));
  return result||jsonb_build_object('delivery_total',case when mode='pickup' then 0 else null end,'payment_status','pending');
 end; $$;
 revoke all on function private.create_delivery_order(text,text,text,text,text,text,jsonb,jsonb) from public,anon,authenticated;
@@ -144,9 +196,9 @@ declare result jsonb;
 begin
  if not private.checkout_access(p_order_id,p_token) and not (auth.uid() is not null and private.is_admin()) then raise exception 'Pedido no disponible' using errcode='42501'; end if;
  select jsonb_build_object('order_id',o.id,'order_number',o.order_number,'items',(select jsonb_agg(jsonb_build_object('name',name,'color',color,'qty',qty,'price',unit_price)) from public.order_items where order_id=o.id),
- 'commercial',to_jsonb(c)-'pickup_private','order_status',o.status,'origin',o.origin,'delivery_mode',d.mode,
+ 'commercial',to_jsonb(c)-'pickup_private'-'payment_instructions','order_status',o.status,'origin',o.origin,'delivery_mode',d.mode,
  'admin_address',case when auth.uid() is not null and private.is_admin() then d.address else null end,
- 'pickup_instructions',case when c.release_pickup then c.pickup_private else null end,'options',public.get_checkout_options()) into result
+ 'pickup_instructions',case when c.release_pickup then c.pickup_private else null end,'options',c.payment_instructions) into result
  from public.orders o join private.order_commercial c on c.order_id=o.id left join private.order_deliveries d on d.order_id=o.id where o.id=p_order_id;
  return result;
 end; $$;
@@ -222,7 +274,7 @@ begin
  insert into private.checkout_audit(order_id,actor,action,details) values(o.id,auth.uid(),p_action,p_data);
  return public.get_checkout_receipt(o.id);
 end; $$;
-revoke all on function private.checkout_access(uuid,text),public.get_checkout_options(),public.admin_checkout_settings(),public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean),public.admin_save_pickup_point(uuid,integer,jsonb),public.get_checkout_receipt(uuid,text),public.checkout_customer_action(uuid,text,text,integer),public.admin_checkout_order_action(uuid,integer,text,jsonb) from public,anon,authenticated;
+revoke all on function private.checkout_access(uuid,text),public.get_checkout_options(),public.admin_checkout_settings(),public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean,text),public.admin_save_pickup_point(uuid,integer,jsonb),public.get_checkout_receipt(uuid,text),public.checkout_customer_action(uuid,text,text,integer),public.admin_checkout_order_action(uuid,integer,text,jsonb) from public,anon,authenticated;
 -- Existing owner-filtered history can identify new receipts without exposing capabilities.
 create or replace function private.customer_delivery(p_order_id uuid) returns jsonb language sql stable set search_path='' as $$
  select jsonb_build_object('mode',mode,'address',address,'charged_ars',charged_ars,'service_label',snapshot->>'service','logistics_status',logistics_status,'tracking_code',tracking_code,'tracking_url',tracking_url)
@@ -231,7 +283,7 @@ create or replace function private.customer_delivery(p_order_id uuid) returns js
 $$;
 revoke all on function private.customer_delivery(uuid) from public,anon,authenticated;
 grant execute on function public.get_checkout_options(),public.get_checkout_receipt(uuid,text),public.checkout_customer_action(uuid,text,text,integer) to anon,authenticated;
-grant execute on function public.admin_checkout_settings(),public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean),public.admin_save_pickup_point(uuid,integer,jsonb),public.admin_checkout_order_action(uuid,integer,text,jsonb) to authenticated;
+grant execute on function public.admin_checkout_settings(),public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean,text),public.admin_save_pickup_point(uuid,integer,jsonb),public.admin_checkout_order_action(uuid,integer,text,jsonb) to authenticated;
 create function public.reconcile_checkout(p_request_id uuid,p_token text) returns jsonb language plpgsql stable security definer set search_path='' as $$
 declare oid uuid;
 begin

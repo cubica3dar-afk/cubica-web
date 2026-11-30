@@ -13,13 +13,39 @@
     const generation=++revision;
     try{const data=await rpc('admin_checkout_settings');if(generation!==revision||!allowed())return;
       const s=data.settings,b=s.bank||{};
-      target.innerHTML=`<h2>Compras: transferencia y entregas</h2><p>Los transportistas permanecen deshabilitados para pedidos nuevos. Su configuración histórica se conserva.</p><form data-bank><h3>Datos bancarios</h3><p>Al aprobar, estos datos se mostrarán a clientes. Verificá su titularidad y exactitud antes de habilitar compras.</p><div class="commercial-grid">${input('cbu','CBU (22 dígitos)',b.cbu)}${input('holder','Titular',b.holder)}${input('bank','Banco',b.bank)}${input('alias','Alias (opcional)',b.alias)}${input('contact','Canal de contacto público',s.contact)}</div><label><input type="checkbox" name="approved" ${s.approved?'checked':''}> Datos bancarios revisados y aprobados para publicación</label><label><input type="checkbox" name="uber_enabled" ${s.uber_enabled?'checked':''}> Habilitar solicitudes Uber sujetas a revisión manual (solo después de la QA)</label><button type="submit" class="btn primary">Guardar configuración de compra</button><p role="status" data-status></p></form><h3>Puntos de retiro</h3><div data-points></div><button type="button" class="btn secondary" data-new>Crear punto deshabilitado</button>`;
+      target.innerHTML=`<h2>Compras: transferencia y entregas</h2><p>Los transportistas permanecen deshabilitados para pedidos nuevos. Su configuración histórica se conserva.</p><form data-bank><h3>Datos bancarios</h3><p>Al aprobar, estos datos se mostrarán a clientes. Verificá su titularidad y exactitud antes de habilitar compras.</p><div class="commercial-grid">${input('cbu','CBU (22 dígitos)',b.cbu)}${input('holder','Titular',b.holder)}${input('bank','Banco',b.bank)}${input('alias','Alias (opcional)',b.alias)}${input('contact','Canal de contacto público',s.contact)}</div><label>Instrucciones de transferencia<textarea name="transfer_instructions" maxlength="1500">${esc(s.transfer_instructions)}</textarea></label><p>Los cambios se auditan y solo se aplican a pedidos nuevos. Los pedidos existentes conservan sus instrucciones originales.</p><label><input type="checkbox" name="approved" ${s.approved?'checked':''}> Datos bancarios revisados y aprobados para publicación</label><label><input type="checkbox" name="uber_enabled" ${s.uber_enabled?'checked':''}> Habilitar solicitudes Uber sujetas a revisión manual (solo después de la QA)</label><button type="submit" class="btn primary">Guardar configuración de compra</button><p role="status" data-status></p></form><h3>Puntos de retiro</h3><div data-points></div><button type="button" class="btn secondary" data-new>Crear punto deshabilitado</button><section data-history class="commercial-panel"><h3>Historial privado de configuración</h3><p>Solo administradores con MFA. Incluye datos bancarios e instrucciones privadas. Consulta sin edición ni eliminación.</p><div class="commercial-grid"><label>Configuración<select data-kind><option value="">Todas</option><option value="settings">Banco, contacto y entregas</option><option value="pickup_point">Puntos de retiro</option></select></label><label>Modificación<select data-history-action><option value="">Todas</option><option value="create">Creación</option><option value="update">Actualización</option></select></label></div><button type="button" class="btn secondary" data-load-history>Consultar historial</button><div data-history-rows></div><div class="commercial-actions"><button type="button" class="btn ghost" data-history-prev disabled>Anterior</button><button type="button" class="btn ghost" data-history-next disabled>Siguiente</button></div><p role="status" data-history-status></p></section>`;
       const form=target.querySelector('[data-bank]');
-      form.onsubmit=event=>{event.preventDefault();if(!confirm('¿Guardar esta configuración? Los datos aprobados y las modalidades habilitadas serán visibles para compradores.'))return;mutate(form,()=>rpc('admin_save_checkout_settings',{p_expected_version:s.version,p_bank:Object.fromEntries(['cbu','holder','bank','alias'].map(k=>[k,read(form,k)])),p_contact:read(form,'contact'),p_approved:check(form,'approved'),p_uber_enabled:check(form,'uber_enabled')}),settings);};
+      form.onsubmit=event=>{event.preventDefault();if(!confirm('¿Guardar esta configuración? Los datos aprobados y las modalidades habilitadas serán visibles para compradores.'))return;mutate(form,()=>rpc('admin_save_checkout_settings',{p_expected_version:s.version,p_bank:Object.fromEntries(['cbu','holder','bank','alias'].map(k=>[k,read(form,k)])),p_contact:read(form,'contact'),p_transfer_instructions:read(form,'transfer_instructions'),p_approved:check(form,'approved'),p_uber_enabled:check(form,'uber_enabled')}),settings);};
       const points=target.querySelector('[data-points]');
       for(const p of data.points||[])pointEditor(points,p);
       target.querySelector('[data-new]').onclick=()=>pointEditor(points,{id:crypto.randomUUID(),version:0});
+      historyEditor(target.querySelector('[data-history]'),generation);
     }catch(error){if(allowed()&&generation===revision)target.textContent=error.message||'No se pudo cargar la configuración. No se modificó nada.';}
+  }
+  function historyEditor(host,generation){
+    let cursors=[null],page=0,next=null,loading=false;
+    const rows=host.querySelector('[data-history-rows]'),status=host.querySelector('[data-history-status]');
+    const prev=host.querySelector('[data-history-prev]'),forward=host.querySelector('[data-history-next]');
+    const current=()=>allowed()&&revision===generation;
+    const load=async(reset=false)=>{
+      if(!current()||loading)return;
+      if(reset){cursors=[null];page=0;}
+      loading=true;status.textContent='Consultando historial privado…';
+      for(const node of host.querySelectorAll('select,button'))node.disabled=true;
+      try{
+        const data=await rpc('admin_checkout_configuration_history',{p_kind:host.querySelector('[data-kind]').value||null,p_action:host.querySelector('[data-history-action]').value||null,p_before:cursors[page],p_limit:25});
+        if(!current())return;
+        rows.innerHTML=(data.items||[]).map(item=>`<article class="card"><h4>${esc(item.kind==='settings'?'Banco, contacto y entregas':'Punto de retiro')} · ${esc(item.action==='create'?'Creación':'Actualización')}</h4><p>Fecha: ${esc(new Date(item.created_at).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'}))} (Buenos Aires)<br>Administrador: ${esc(item.actor)}<br>Registro: ${esc(item.entity_id)}<br>Versión: ${esc(item.previous_version)} → ${esc(item.new_version)}</p><details><summary>Valores anteriores y nuevos</summary><p>Anterior</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(item.previous_values,null,2))}</pre><p>Nuevo</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(item.new_values,null,2))}</pre></details></article>`).join('');
+        next=data.has_more?data.next_before:null;status.textContent=`Página ${page+1}. ${(data.items||[]).length} modificaciones.`;
+      }catch{if(current()){rows.textContent='';next=null;status.textContent='No se pudo consultar el historial. Volvé a consultar; no se modificó la configuración.';}}
+      finally{loading=false;if(current()){for(const node of host.querySelectorAll('select,button'))node.disabled=false;prev.disabled=page===0;forward.disabled=next==null;}}
+    };
+    const reset=()=>load(true);
+    host.querySelector('[data-load-history]').onclick=reset;
+    // History navigation never rebuilds the editable settings forms.
+    host.querySelector('[data-kind]').onchange=reset;host.querySelector('[data-history-action]').onchange=reset;
+    prev.onclick=()=>{if(!loading&&page>0){page--;return load();}};
+    forward.onclick=()=>{if(!loading&&next!=null){cursors[++page]=next;return load();}};
   }
   async function mutate(form,fn,refresh){
     if(form.dataset.busy==='true'||!allowed())return;form.dataset.busy='true';

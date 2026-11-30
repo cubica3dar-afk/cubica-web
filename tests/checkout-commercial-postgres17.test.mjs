@@ -82,5 +82,90 @@ try{
  await test('existing cash shipping request can replay unchanged without a new commercial contract',async()=>{await auth(db);const args=request('shipping');args[4]='Efectivo';const d=args[7];await db.query("update public.orders set customer_name=$2,customer_email=$3,phone=$4,payment=$5,notes=$6 where id=$1",[historical,...args.slice(1,6)]);await db.query("insert into private.order_deliveries(order_id,request_id,request_hash,token_hash,mode,address,snapshot,charged_ars,logistics_status) values($1,$2,md5(jsonb_build_object('customer',$3::text,'email',$4::text,'phone',$5::text,'payment',$6::text,'notes',$7::text,'items',$8::jsonb,'delivery',$9::jsonb)::text),extensions.digest($10,'sha256'),'shipping','{}','{}',500,'delivered')",[historical,args[0],...args.slice(1,6),JSON.stringify(args[6]),JSON.stringify(d),d.quote_token]);const r=await create(db,args);assert.equal(r.order_id,historical);assert.equal(r.idempotent_replay,true);assert.equal(await scalar(db,'select count(*)::int v from private.order_commercial where order_id=$1',[historical]),0);});
  await test('general status and old logistics cannot bypass pending Uber approval',async()=>{await auth(db);const r=await create(db,request('uber'));await auth(db,adminId,true);await assert.rejects(db.query("update public.orders set status='Entregado' where id=$1",[r.order_id]),/requiere aprobación/);await assert.rejects(db.query("update private.order_deliveries set logistics_status='picked_up' where order_id=$1",[r.order_id]),/inválido/);});
  await test('financial balance is independent of delivery state; cancellation rejects payment notices',async()=>{await auth(db);const r=await create(db,request());assert.equal((await scalar(db,'select private.customer_delivery($1) v',[r.order_id])).commercial_checkout,true);await db.query("update public.orders set status='Entregado' where id=$1",[r.order_id]);await auth(db,adminId,true);const paid=await action(r.order_id,1,'credit_products',{amount:1000});assert.equal(paid.commercial.products_credited,1000);assert.equal(paid.order_status,'Entregado');await assert.rejects(action(r.order_id,2,'release_pickup'),/no disponible/);await auth(db);const cancelled=await create(db,request());await db.query("update public.orders set status='Cancelado' where id=$1",[cancelled.order_id]);await assert.rejects(scalar(db,"select public.checkout_customer_action($1,$2,'report_transfer',1) v",[cancelled.order_id,'a'.repeat(64)]),/cerrado/);});
+ // Security correction: actual PostgreSQL locks, synthetic identities and no external services.
+ const bankA={bank:'SYNTHETIC BANK A',holder:'SYNTHETIC HOLDER A',cbu:'0'.repeat(22),alias:'synthetic.a'};
+ const bankB={bank:'SYNTHETIC BANK B',holder:'SYNTHETIC HOLDER B',cbu:'1'.repeat(22),alias:'synthetic.b'};
+ const config=async(c,bank,instructions='SYNTHETIC transfer instructions')=>{
+  const version=await scalar(c,'select version v from private.checkout_settings');
+  return scalar(c,'select public.admin_save_checkout_settings($1,$2,$3,true,true,$4) v',[version,bank,'SYNTHETIC contact '+bank.alias,instructions]);
+ };
+ const history=(c,args=[null,null,null,25])=>scalar(c,'select public.admin_checkout_configuration_history($1,$2,$3,$4) v',args);
+ let orderA,requestA,snapshotA;
+ await test('bank A snapshot is server-owned; change to B preserves old receipt, recovery and replay',async()=>{
+  await auth(db,adminId,true);const a=await config(db,bankA);await auth(db);
+  requestA=request();requestA[7].payment_instructions={bank:bankB};orderA=await create(db,requestA);snapshotA=(await receipt(db,orderA.order_id)).options;
+  assert.deepEqual(snapshotA.bank,bankA);assert.equal(snapshotA.version,a.settings.version);assert.equal(snapshotA.transfer_instructions,'SYNTHETIC transfer instructions');
+  await auth(db,adminId,true);const b=await config(db,bankB,'SYNTHETIC instructions B');await auth(db);
+  assert.deepEqual((await receipt(db,orderA.order_id)).options,snapshotA);
+  assert.deepEqual((await scalar(db,'select public.reconcile_checkout($1,$2) v',[requestA[0],requestA[7].quote_token])).options,snapshotA);
+  assert.equal((await create(db,requestA)).order_id,orderA.order_id);
+  const second=await create(db,request());const snap=(await receipt(db,second.order_id)).options;
+  assert.deepEqual(snap.bank,bankB);assert.equal(snap.version,b.settings.version);assert.equal(snap.transfer_instructions,'SYNTHETIC instructions B');
+ });
+ await test('audit records exact old/new values, actor, time, versions, kind and operation',async()=>{
+  await auth(db,adminId,true);const rows=(await history(db,['settings','update',null,25])).items;
+  assert.deepEqual(rows[0].previous_values.bank,bankA);assert.deepEqual(rows[0].new_values.bank,bankB);assert.equal(rows[0].actor,adminId);assert.ok(Date.parse(rows[0].created_at));assert.equal(rows[0].new_version,rows[0].previous_version+1);assert.equal(rows[0].entity_id,'singleton');
+  const id=randomUUID();await scalar(db,'select public.admin_save_pickup_point($1,0,$2) v',[id,{name:'SYNTHETIC AUDIT',enabled:false,private_instructions:'SYNTHETIC PRIVATE'}]);
+  await scalar(db,'select public.admin_save_pickup_point($1,1,$2) v',[id,{name:'SYNTHETIC AUDIT',enabled:true,private_instructions:'SYNTHETIC PRIVATE UPDATED'}]);
+  const points=(await history(db,['pickup_point',null,null,25])).items;assert.equal(points[0].previous_values.enabled,false);assert.equal(points[0].new_values.enabled,true);assert.equal(points[0].entity_id,id);assert.equal(points[1].action,'create');assert.equal(points[1].previous_values,null);
+ });
+ await test('stale settings and pickup writes leave both configuration and audit unchanged',async()=>{
+  const before=await scalar(db,'select count(*)::int v from private.checkout_configuration_audit');
+  await assert.rejects(scalar(db,"select public.admin_save_checkout_settings(1,$1,'',true,false) v",[bankA]),e=>e.code==='40001');
+  await assert.rejects(scalar(db,'select public.admin_save_pickup_point($1,0,$2) v',[point,{name:'SYNTHETIC'}]),e=>e.code==='40001');
+  assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),before);
+ });
+ await test('audit insert failure rolls back settings and pickup in the same transaction',async()=>{
+  const before=await scalar(db,'select public.admin_checkout_settings() v'),count=await scalar(db,'select count(*)::int v from private.checkout_configuration_audit');
+  await db.query("create function private.qa_fail_audit() returns trigger language plpgsql as $$begin raise exception 'SYNTHETIC audit failure';end$$;create trigger qa_fail before insert on private.checkout_configuration_audit for each row execute function private.qa_fail_audit()");
+  await assert.rejects(config(db,bankA),/SYNTHETIC audit failure/);
+  await assert.rejects(scalar(db,'select public.admin_save_pickup_point($1,0,$2) v',[randomUUID(),{name:'SYNTHETIC rollback'}]),/SYNTHETIC audit failure/);
+  assert.deepEqual(await scalar(db,'select public.admin_checkout_settings() v'),before);assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),count);
+  await db.query('drop trigger qa_fail on private.checkout_configuration_audit;drop function private.qa_fail_audit()');
+ });
+ await test('history pagination and filters are bounded and do not expose unrelated rows',async()=>{
+  const first=await history(db,['pickup_point','create',null,1]);assert.equal(first.items.length,1);assert.equal(first.has_more,true);
+  const second=await history(db,['pickup_point','create',first.next_before,1]);assert.notEqual(first.items[0].id,second.items[0].id);assert.equal(second.items[0].kind,'pickup_point');assert.equal(second.items[0].action,'create');
+  await assert.rejects(history(db,[null,null,null,51]),/Filtro/);await assert.rejects(history(db,['unknown',null,null,25]),/Filtro/);
+ });
+ await test('AAL1, ordinary customers and anon cannot read history or configure bank data',async()=>{
+  await db.query('set role authenticated');
+  for(const [id,isAdmin,aal] of [[adminId,true,'aal1'],[user,false,'aal2']]){await auth(db,id,isAdmin,aal);await assert.rejects(history(db),e=>e.code==='42501');await assert.rejects(scalar(db,"select public.admin_save_checkout_settings(1,$1,'',true,false) v",[bankA]),e=>e.code==='42501');}
+  await db.query('reset role');await db.query('set role anon');await auth(db);await assert.rejects(history(db),e=>e.code==='42501');await db.query('reset role');await auth(db,adminId,true);
+ });
+ await test('no client role including admin AAL2 can select/insert/update/delete audit or snapshots directly',async()=>{
+  for(const role of ['anon','authenticated']){await db.query('set role '+role);await auth(db,adminId,true);
+   for(const sql of ['select * from private.checkout_configuration_audit',"insert into private.checkout_configuration_audit(actor,kind,entity_id,action,previous_version,new_version,new_values) values(gen_random_uuid(),'settings','x','update',1,2,'{}')",'update private.checkout_configuration_audit set actor=gen_random_uuid()','delete from private.checkout_configuration_audit','select * from private.order_commercial',"update private.order_commercial set payment_instructions='{}'"]){await assert.rejects(db.query(sql),e=>e.code==='42501');}await db.query('reset role');}
+  await assert.rejects(db.query("update private.order_commercial set payment_instructions='{}' where order_id=$1",[orderA.order_id]),/inmutables/);
+ });
+ await test('other customer cannot read or mutate a receipt even when providing its guest token',async()=>{
+  await auth(db,user);const own=await create(db,request());await db.query('set role authenticated');await auth(db,other);
+  await assert.rejects(receipt(db,own.order_id),e=>e.code==='42501');await assert.rejects(scalar(db,"select public.checkout_customer_action($1,$2,'report_transfer',1) v",[own.order_id,'a'.repeat(64)]),e=>e.code==='42501');
+  await auth(db,adminId,true,'aal1');await assert.rejects(receipt(db,own.order_id),e=>e.code==='42501');await auth(db,adminId,true);await receipt(db,own.order_id);await db.query('reset role');
+ });
+ await test('historical budget agreement has null bank snapshot, never current bank; old orders untouched',async()=>{
+  await auth(db,adminId,true);const id=await scalar(db,"insert into public.orders(total,status,origin) values(1000,'Pendiente','budget') returning id v");
+  const r=await action(id,0,'budget_agreement',{agreement:'SYNTHETIC historical agreement'});assert.equal(r.options,null);assert.equal(await scalar(db,'select count(*)::int v from private.order_commercial where order_id=$1',[historical]),0);
+ });
+ // Capture PIDs before issuing the blocking command: that connection cannot answer another query while blocked.
+ const observe=async(pa,pb)=>{let blocked=false;for(let i=0;i<100&&!blocked;i++){blocked=await scalar(db,'select $1=any(pg_blocking_pids($2)) v',[pa,pb]);if(!blocked)await new Promise(r=>setTimeout(r,20));}assert.equal(blocked,true);};
+ await test('real concurrent order first: bank change waits for creation commit and old snapshot survives',async()=>{
+  await auth(db,adminId,true);await config(db,bankA);const a=await connect(),b=await connect();await auth(a);await auth(b,adminId,true);
+  const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');assert.notEqual(pa,pb);
+  await a.query('begin');const order=await create(a,request());const pending=config(b,bankB);await observe(pa,pb);await a.query('commit');await pending;
+  assert.deepEqual((await receipt(db,order.order_id)).options.bank,bankA);
+ });
+ await test('real concurrent bank first: new order waits and snapshots committed new configuration',async()=>{
+  const a=await connect(),b=await connect();await auth(a,adminId,true);await auth(b);
+  const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');assert.notEqual(pa,pb);
+  await a.query('begin');const cfg=await config(a,bankA);const pending=create(b,request());await observe(pa,pb);await a.query('commit');const order=await pending;
+  const snapshot=(await receipt(db,order.order_id)).options;assert.deepEqual(snapshot.bank,bankA);assert.equal(snapshot.version,cfg.settings.version);
+ });
+ await test('real rollback of concurrent bank edit: waiting order receives previous committed bank, no audit retained',async()=>{
+  const a=await connect(),b=await connect();await auth(a,adminId,true);await auth(b);const count=await scalar(db,'select count(*)::int v from private.checkout_configuration_audit');
+  const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');await a.query('begin');await config(a,bankB);
+  const pending=create(b,request());await observe(pa,pb);await a.query('rollback');const order=await pending;
+  assert.deepEqual((await receipt(db,order.order_id)).options.bank,bankA);assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),count);
+ });
  fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({passed,server,limitations:'Synthetic auth claims and minimal compatibility schema; real PostgreSQL functions and two independent connections. No PostgREST, Supabase or live Turnstile.'},null,2));console.log(`PASS ${passed} PostgreSQL checks. Evidence: ${run}`);
 }finally{for(const c of clients)try{await c.end();}catch{}if(started)processLocal('pg_ctl',['-D',dataDir,'-m','fast','-w','stop']);}

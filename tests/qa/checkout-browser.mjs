@@ -46,6 +46,19 @@ try{
  await reset();await pickup();await check('lost response reconciles by read without repeating creation',async()=>{await select('#qa-failure','lost');await click('#checkout-confirm-btn');await until("!document.getElementById('commercial-recovery').hidden");assert.equal((await db()).records.length,1);assert.equal(await evaluate('cart.length'),1);await evaluate('cubicaCommercial.recover()');await until("!document.getElementById('commercial-receipt').hidden");assert.equal((await db()).records.length,1);assert.equal(await evaluate("qaCalls.filter(c=>c.name==='create-order SIMULADO').length"),1);});
  await reset();await pickup();await check('failure before save retries the same synthetic identity',async()=>{await select('#qa-failure','before');await click('#checkout-confirm-btn');await until("!document.getElementById('commercial-recovery').hidden");assert.equal((await db()).records.length,0);await evaluate('cubicaCommercial.submit()');await until("!document.getElementById('commercial-receipt').hidden");const ids=await evaluate("qaCalls.filter(c=>c.name==='create-order SIMULADO').map(c=>c.params.client_order_id)");assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);assert.equal((await db()).records.length,1);});
  await check('simulated AAL1 cannot load administrative configuration',async()=>{await select('#qa-role','aal1');await click('#qa-config');await wait(100);assert.equal(await evaluate("qaCalls.filter(c=>c.name==='admin_checkout_settings').length"),0);});
+ await check('admin history displays escaped before/after values and preserves forms at desktop and 390px',async()=>{
+  await select('#qa-role','admin');await click('#qa-config');await until("!!document.querySelector('[data-bank]')");
+  await evaluate(`(async()=>{for(let i=0;i<27;i++){const cfg=(await cubicaSupabase.rpc('admin_checkout_settings',{})).data.settings;await cubicaSupabase.rpc('admin_save_checkout_settings',{p_expected_version:cfg.version,p_bank:{...cfg.bank,bank:'SYNTHETIC BANK '+i},p_contact:'SYNTHETIC CONTACT',p_transfer_instructions:'SYNTHETIC transfer instructions',p_approved:true,p_uber_enabled:true});}await cubicaCommercialAdmin.settings();document.querySelector('[name=bank]').value='UNSAVED SYNTHETIC';})()`);
+  await click('[data-load-history]');await until("document.querySelector('[data-history-status]').textContent.includes('25 modificaciones')");
+  assert.equal(await evaluate("document.querySelector('[name=bank]').value"),'UNSAVED SYNTHETIC');
+  await evaluate("document.querySelector('[data-history-rows] details').open=true");await shot('history-desktop',1280);await shot('history-mobile',390);
+  await click('[data-history-next]');await until("document.querySelector('[data-history-status]').textContent.includes('Página 2')");assert.equal(await evaluate("document.querySelector('[name=bank]').value"),'UNSAVED SYNTHETIC');
+  await select('[data-kind]','pickup_point');await until("document.querySelector('[data-history-status]').textContent.includes('0 modificaciones')");assert.equal(await evaluate("document.querySelector('[name=bank]').value"),'UNSAVED SYNTHETIC');
+ });
+ await check('simulated bank changes do not alter stored original receipt; logout clears private history',async()=>{
+  const records=await db();assert.ok(records.records[0].receipt.options.bank.bank!=='SYNTHETIC BANK 26');
+  await select('#qa-role','guest');assert.equal(await evaluate("document.getElementById('delivery-admin-content').textContent"),'');
+ });
  await check('no external page requests or uncaught JavaScript errors',async()=>{assert.deepEqual(report.requests.filter(url=>!url.startsWith(origin+'/')),[]);assert.deepEqual(report.errors,[]);});
  report.passed=true;console.log('BROWSER PASS '+report.checks.length+' checks; '+run);
 }finally{

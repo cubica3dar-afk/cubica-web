@@ -140,3 +140,36 @@ test('session changes while waiting for analytics lock suppress attribution',asy
  h.ctx.navigator.locks={request:(_key,fn)=>new Promise(resolve=>release=()=>{fn();resolve();})};const submit=h.api.submit();await tick();
  h.ctx.session={supabaseUserId:'other'};h.emit('cubica:auth-ready');release();await submit;assert.equal(events.length,0);
 });
+
+
+test('receipt uses original snapshot, escapes instructions and never falls back to current options',async()=>{
+ const h=await setup(),r=structuredClone(receipt);r.options={bank:{bank:'SYNTHETIC ORIGINAL',holder:'QA',cbu:'0'.repeat(22)},contact:'SYNTHETIC OLD CONTACT',transfer_instructions:'<img src=x onerror=alert(1)>'};
+ const html=h.api.receiptHtml(r);assert.match(html,/SYNTHETIC ORIGINAL/);assert.ok(!html.includes('<img'));assert.match(html,/&lt;img/);
+ r.options=null;const old=h.api.receiptHtml(r);assert.match(old,/no tiene instrucciones bancarias originales/);assert.ok(!old.includes(options.bank.bank));assert.ok(!old.includes(options.contact));
+});
+
+test('history pagination and filters preserve unsaved bank fields and execute read RPC only',async()=>{
+ const h=await setup({user:{supabaseUserId:'admin',role:'admin',aal:'aal2'}});h.admin();const calls=[];
+ const item={id:4,actor:'synthetic-admin',created_at:'2026-11-29T12:00:00Z',kind:'settings',entity_id:'singleton',action:'update',previous_version:1,new_version:2,previous_values:{bank:'QA A'},new_values:{bank:'<script>QA B</script>'}};
+ h.ctx.window.cubicaSupabase.rpc=async(n,a)=>{calls.push({n,a});if(n==='admin_checkout_settings')return{data:{settings:{version:1,bank:{},transfer_instructions:'QA initial'},points:[]}};assert.equal(n,'admin_checkout_configuration_history');return{data:{items:[item],has_more:a.p_before==null,next_before:4}};};
+ await h.ctx.window.cubicaCommercialAdmin.settings();const host=h.root.querySelector('#delivery-admin-content'),bank=host.querySelector('[name="bank"]');bank.value='UNSAVED QA';
+ await host.querySelector('[data-load-history]').onclick();assert.equal(bank.value,'UNSAVED QA');assert.ok(!host.querySelector('[data-history-rows]').innerHTML.includes('<script>'));assert.match(host.querySelector('[data-history-rows]').innerHTML,/&lt;script/);
+ await host.querySelector('[data-history-next]').onclick();assert.equal(calls.at(-1).a.p_before,4);assert.equal(bank.value,'UNSAVED QA');
+ await host.querySelector('[data-history-prev]').onclick();assert.equal(calls.at(-1).a.p_before,null);
+ host.querySelector('[data-kind]').value='pickup_point';await host.querySelector('[data-kind]').onchange();assert.equal(calls.at(-1).a.p_kind,'pickup_point');assert.equal(calls.at(-1).a.p_before,null);assert.equal(host.querySelector('[name="bank"]'),bank);assert.equal(bank.value,'UNSAVED QA');
+ assert.ok(calls.every(c=>['admin_checkout_settings','admin_checkout_configuration_history'].includes(c.n)));
+});
+
+test('history response arriving after logout does not disclose private values or resurrect UI',async()=>{
+ const h=await setup({user:{supabaseUserId:'admin',role:'admin',aal:'aal2'}});h.admin();let release;
+ h.ctx.window.cubicaSupabase.rpc=async n=>n==='admin_checkout_settings'?{data:{settings:{version:1,bank:{}},points:[]}}:n==='get_checkout_options'?{data:options}:new Promise(r=>release=r);
+ await h.ctx.window.cubicaCommercialAdmin.settings();const host=h.root.querySelector('#delivery-admin-content'),rows=host.querySelector('[data-history-rows]');
+ const pending=host.querySelector('[data-load-history]').onclick();h.ctx.session=null;h.emit('cubica:auth-ready');release({data:{items:[{new_values:{bank:'PRIVATE SYNTHETIC'}}]}});await pending;assert.ok(!rows.innerHTML.includes('PRIVATE SYNTHETIC'));
+});
+
+test('bank form sends transfer instructions and expected version only after explicit confirmation',async()=>{
+ const h=await setup({user:{supabaseUserId:'admin',role:'admin',aal:'aal2'}});h.admin();const calls=[];
+ h.ctx.window.cubicaSupabase.rpc=async(n,a)=>{calls.push({n,a});return{data:{settings:{version:8,bank:{},transfer_instructions:'QA saved'},points:[]}};};
+ await h.ctx.window.cubicaCommercialAdmin.settings();const form=h.root.querySelector('[data-bank]');form.querySelector('[name="transfer_instructions"]').value='QA modified';form.onsubmit({preventDefault(){}});await tick();assert.equal(calls.filter(x=>x.n==='admin_save_checkout_settings').length,0);
+ h.accept=true;form.onsubmit({preventDefault(){}});await tick();const write=calls.find(x=>x.n==='admin_save_checkout_settings');assert.equal(write.a.p_expected_version,8);assert.equal(write.a.p_transfer_instructions,'QA modified');
+});
