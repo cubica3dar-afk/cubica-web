@@ -65,10 +65,13 @@
     return "No se pudo registrar el pedido. Tus productos siguen en el carrito para que puedas reintentar.";
   }
   async function createOrder(payload){
+    const privacy=window.cubicaSessionPrivacy,ticket=privacy?.capture();
+    const assertSession=()=>{if(privacy&&!privacy.current(ticket)){const error=new Error("La sesi\u00f3n cambi\u00f3. Consult\u00e1 tus pedidos antes de volver a comprar.");error.code="SESSION_CHANGED";throw error;}};
     const cfg=config(),client=window.cubicaSupabase;
     if(!enabled()||!client)throw unavailableError();
     let authToken=cfg.supabasePublishableKey;
     try{const {data}=await client.auth.getSession();if(data?.session?.access_token)authToken=data.session.access_token;}catch{/* guest checkout */}
+    assertSession();
     let response;
     try{
       response=await fetch(`${String(cfg.supabaseUrl).replace(/\/$/,"")}/functions/v1/create-order`,{
@@ -77,6 +80,7 @@
       });
     }catch(error){error.code="order_network_error";throw error;}
     let result={};try{result=await response.json();}catch{/* fixed fallback below */}
+    assertSession();
     if(!response.ok){const error=new Error(friendlyError(result.error,result.retry_after));error.code=result.error||"order_creation_failed";error.retryAfter=result.retry_after||0;throw error;}
     return result;
   }
