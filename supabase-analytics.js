@@ -14,15 +14,22 @@
 
   function analyticsSessionId(){
     let id=sessionStorage.getItem("cubica_analytics_session");
-    if(!id){
-      id=(globalThis.crypto?.randomUUID?.()||("sess-"+Date.now()+"-"+Math.random().toString(36).slice(2)));
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||"")){
+      id=globalThis.crypto.randomUUID();
       sessionStorage.setItem("cubica_analytics_session",id);
     }
     return id;
   }
 
+  function publicMetrics(eventName,value){
+    const m=value&&typeof value==='object'&&!Array.isArray(value)?value:{};
+    if(eventName==='page_view')return {section:['store','product','cart','checkout','login','home'].includes(m.section)?m.section:'home'};
+    const keys={product_view:[],add_to_cart:['qty','price'],checkout_started:['items'],purchase:['order_number','total','units']}[eventName];
+    if(!keys)return null;return Object.fromEntries(keys.filter(k=>Object.hasOwn(m,k)).map(k=>[k,m[k]]));
+  }
   async function trackEvent(eventName,productId=null,metadata={}){
     if(!analyticsAvailable)return;
+    const safeMetadata=publicMetrics(eventName,metadata);if(!safeMetadata)return;
     // Las visitas del administrador no se mezclan con las métricas comerciales.
     if(typeof session!=="undefined" && session?.role==="admin")return;
     try{
@@ -30,7 +37,7 @@
         p_event_name:eventName,
         p_product_id:productId?String(productId):null,
         p_session_id:analyticsSessionId(),
-        p_metadata:metadata||{}
+        p_metadata:safeMetadata
       });
       if(error){
         if(/track_public_event|PGRST202|Could not find the function|analytics_events/i.test(String(error.message||"")+" "+String(error.code||""))){
@@ -81,7 +88,7 @@
       if(typeof session!=="undefined" && session?.role==="admin")return;
       if(sessionStorage.getItem("cubica_page_view_sent")==="1")return;
       sessionStorage.setItem("cubica_page_view_sent","1");
-      trackEvent("page_view",null,{path:location.pathname,referrer:document.referrer?document.referrer.slice(0,300):""});
+      trackEvent("page_view",null,{section:"home"});
     },1200);
   });
 })();

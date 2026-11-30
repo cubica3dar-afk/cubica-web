@@ -15,7 +15,7 @@ for(const id of ['community-admin-tabs','community-admin-comments','community-ad
 for(const tab of ['comments','users','terms','settings','history'])assert.match(html,new RegExp(`data-community-admin-tab="${tab}"`));
 for(const size of [10,25,50])assert.match(js,new RegExp(`\\[10,25,50\\]`));
 assert.match(css,/\.community-admin-toolbar/);assert.match(css,/@media\(max-width:430px\)/);
-assert.match(html,/js\/community-ui\.js\?v=community-stage-b1/);
+assert.match(html,/js\/community-ui\.js\?v=community-privacy1/);
 
 for(const name of ['get_admin_community_comments','admin_moderate_community_comment','get_admin_community_users','admin_set_community_user_block','get_admin_community_terms','admin_manage_community_term','get_admin_community_settings','admin_set_community_link_blocking','get_admin_community_history']){
   assert.match(js,new RegExp(`"${name}"`),`${name} not used by UI`);
