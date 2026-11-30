@@ -27,7 +27,8 @@ const read = (key,fallback) => {
     return fallback;
   }
 };
-const writeLocal = (key,value) => localStorage.setItem(key,JSON.stringify(value));
+const privateCacheKey=key=>window.CUBICA_CONFIG?.mode==="supabase"&&[STORAGE.orders,STORAGE.orders+".legacy-unreviewed",STORAGE.quotes,STORAGE.session].includes(key);
+const writeLocal = (key,value) => {if(privateCacheKey(key)){try{localStorage.removeItem(key);}catch{}return;}localStorage.setItem(key,JSON.stringify(value));};
 
 function write(key,value){
   writeLocal(key,value);
@@ -47,9 +48,9 @@ let products = read(STORAGE.products, []);
 let supplies = read(STORAGE.supplies, []);
 let supplyCategories = read(STORAGE.supplyCategories, DEFAULT_SUPPLY_CATEGORIES);
 let productCategories = read(STORAGE.productCategories, DEFAULT_FINISHED_CATEGORIES.map((name,index)=>({name,sortOrder:(index+1)*10,active:true})));
-let orders = read(STORAGE.orders, []);
+let orders = privateCacheKey(STORAGE.orders)?[]:read(STORAGE.orders, []);
 let cart = read(STORAGE.cart, []);
-let session = read(STORAGE.session, null);
+let session = privateCacheKey(STORAGE.session)?null:read(STORAGE.session, null);
 
 function updateDataBadge(text,mode="ok"){
   const el=$("server-sync-badge");

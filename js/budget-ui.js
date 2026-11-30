@@ -2,6 +2,7 @@
 (function(){
 const state={items:[],editing:-1,quote:null,page:0,total:0,loaded:false,busy:false,activeTab:"create",step:1,dirty:false,suppressDirty:false,pendingProductConversion:null};
 window.budgetRows=[];
+window.addEventListener('cubica:privacy-reset',()=>{state.items=[];state.editing=-1;state.quote=null;state.page=0;state.total=0;state.loaded=false;state.busy=false;state.dirty=false;state.pendingProductConversion=null;window.budgetRows=[];});
 const client=()=>window.cubicaSupabase;
 const adminReady=()=>session?.role==="admin"&&window.cubicaAdminMfaAccessAllowed?.()===true;
 const id=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;

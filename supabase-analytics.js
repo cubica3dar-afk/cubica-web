@@ -6,6 +6,7 @@
   window.cubicaAnalyticsEvents=Array.isArray(window.cubicaAnalyticsEvents)?window.cubicaAnalyticsEvents:[];
   let analyticsAvailable=true;
   let loadInProgress=false;
+  window.addEventListener('cubica:privacy-reset',()=>{loadInProgress=false;window.cubicaAnalyticsEvents=[];});
 
   function adminAccessAllowed(){
     return typeof session!=="undefined"&&session?.role==="admin"&&window.cubicaAdminMfaAccessAllowed?.()===true;

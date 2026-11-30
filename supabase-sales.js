@@ -7,6 +7,10 @@
 
   let salesLoading=false;
   let salesReady=false;
+  let generation=0;
+  const capture=()=>({generation,owner:session?.supabaseUserId,role:session?.role,privacy:window.cubicaSessionPrivacy?.capture()});
+  const current=t=>t.generation===generation&&t.owner===session?.supabaseUserId&&t.role===session?.role&&(!window.cubicaSessionPrivacy||window.cubicaSessionPrivacy.current(t.privacy))&&(t.role!=='admin'||adminAccessAllowed());
+  window.addEventListener('cubica:auth-ready',()=>{generation++;salesLoading=false;salesReady=false;orders=[];});
 
   function setBadge(text,mode="ok"){
     if(typeof updateServerBadge==="function") updateServerBadge(text,mode);
@@ -74,12 +78,14 @@
   async function loadSalesFromSupabase(){
     if(!adminAccessAllowed() || salesLoading) return;
     salesLoading=true;
+    const ticket=capture();
     try{
       setBadge("Datos: Supabase…","pending");
 
       preserveLegacyOrders();
       const remote=await fetchRemoteSales();
 
+      if(!current(ticket))return;
       orders=remote.orderRows.map(remoteOrderToLocal);
       writeLocal(STORAGE.orders,orders);
       salesReady=true;
@@ -91,10 +97,11 @@
       setBadge("Datos: Supabase","ok");
 
     }catch(err){
+      if(!current(ticket))return;
       console.error("Ventas/presupuestos Supabase",err);
       setBadge("Supabase: ventas sin sincronizar","error");
     }finally{
-      salesLoading=false;
+      if(current(ticket))salesLoading=false;
     }
   }
   window.loadCubicaSalesFromSupabase=loadSalesFromSupabase;
@@ -102,23 +109,26 @@
   async function loadCustomerOrdersFromSupabase(){
     if(session?.role!=="customer" || salesLoading) return;
     salesLoading=true;
+    const ticket=capture();
     try{
       preserveLegacyOrders();
       const {data,error}=await client.rpc("get_customer_orders");
       if(error) throw error;
 
+      if(!current(ticket))return;
       orders=(data||[]).map(remoteOrderToLocal);
       writeLocal(STORAGE.orders,orders);
       salesReady=true;
       renderOrders();
     }catch(err){
+      if(!current(ticket))return;
       console.error("Pedidos del cliente",err);
       const msg=String(err?.message||"");
       if(/permission|policy|row-level|42501/i.test(msg)){
         toast("Falta activar el acceso seguro a tus pedidos en Supabase.");
       }
     }finally{
-      salesLoading=false;
+      if(current(ticket))salesLoading=false;
     }
   }
   window.loadCubicaCustomerOrdersFromSupabase=loadCustomerOrdersFromSupabase;
@@ -137,9 +147,11 @@
   }
 
   window.addEventListener("cubica:auth-ready",async(e)=>{
+    const ticket=capture();
     if(e.detail?.role==="admin"&&e.detail?.mfa?.accessAllowed===true) await loadSalesFromSupabase();
     if(e.detail?.role==="customer"){
       if(typeof window.cubicaClaimCustomerGuestOrders==="function")await window.cubicaClaimCustomerGuestOrders();
+      if(!current(ticket))return;
       await loadCustomerOrdersFromSupabase();
     }
     if(!e.detail?.role){

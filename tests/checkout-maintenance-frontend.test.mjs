@@ -54,11 +54,11 @@ test('current Turnstile client surfaces maintenance without retrying or reportin
  await assert.rejects(ctx.window.cubicaTurnstile.createOrder({}),e=>e.code==='order_checkout_maintenance'&&/temporalmente cerradas/.test(e.message));assert.equal(calls,1);
 });
 test('cache version refers to the new maintenance message',()=>{
- assert.match(fs.readFileSync(new URL('../index.html',import.meta.url),'utf8'),/js\/turnstile-ui\.js\?v=checkout-maintenance1/);
+ assert.match(fs.readFileSync(new URL('../index.html',import.meta.url),'utf8'),/js\/turnstile-ui\.js\?v=session-privacy1/);
 });
 
 test('merged entrypoint preserves commercial checkout, importer fix and maintenance cache',()=>{
  const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
- for(const asset of ['js/turnstile-ui.js?v=checkout-maintenance1','supabase-sales.js?v=checkout-commercial1','js/checkout-ui.js?v=checkout-commercial1','js/checkout-commercial.js?v=launch3','js/checkout-commercial-admin.js?v=launch2']){assert.equal(html.split('src="'+asset+'"').length-1,1,asset);}
+ for(const asset of ['js/turnstile-ui.js?v=session-privacy1','supabase-sales.js?v=session-privacy1','js/checkout-ui.js?v=checkout-commercial1','js/checkout-commercial.js?v=session-privacy1','js/checkout-commercial-admin.js?v=launch2']){assert.equal(html.split('src="'+asset+'"').length-1,1,asset);}
  const scripts=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).scripts;for(const name of ['test:maintenance','test:checkout','test:checkout-postgres','test:checkout-upgrade'])assert.ok(scripts[name]);
 });

@@ -91,7 +91,13 @@
   async function lookup(p){
     return p.order_id?rpc('get_checkout_receipt',{p_order_id:p.order_id,p_token:p.token}):rpc('reconcile_checkout',{p_request_id:p.request_id,p_token:p.token});
   }
-  async function recover(){
+  async function recover({automatic=false}={}){
+    if(identity()==='guest'&&window.cubicaSessionPrivacy?.guestRecoveryNeedsConfirmation()){
+      try{if(!read())return;}catch{recovery('No se pudo leer el intento guardado. No inicies otra compra.');return;}
+      if(automatic){recovery('Hay un intento de invitado guardado en esta pestaña. Recuperalo solamente si te pertenece.');return;}
+      if(!confirm('¿Confirmás que el intento de invitado guardado en esta pestaña te pertenece?'))return;
+      window.cubicaSessionPrivacy.authorizeGuestRecovery();
+    }
     if(busy)return;busy=true;const owner=identity(),version=epoch;
     try{const p=read();if(!p)return;const r=await lookup(p);if(owner!==identity()||version!==epoch)return;
       if(r)await confirmed(r,p);else recovery('Todavía no hay un pedido confirmado para este intento. Podés reintentar conservando exactamente su identidad y datos.');
@@ -186,7 +192,7 @@
     const box=document.createElement('div');box.id='commercial-fields';box.className='full-span commercial-panel';form.appendChild(box);
     const status=document.createElement('p');status.id='commercial-message';status.className='full-span';status.setAttribute('role','status');form.appendChild(status);
     for(const id of ['commercial-recovery','commercial-receipt']){const node=document.createElement('section');node.id=id;node.className='card commercial-panel';node.hidden=true;el('section-checkout').appendChild(node);}
-    loadOptions();if(window.cubicaCheckoutAuthReady)recover();
+    loadOptions();if(window.cubicaCheckoutAuthReady)recover({automatic:true});
   }
   window.addEventListener('cubica:cart-updated',updateTotal);
   if(window.cubicaDelivery){
@@ -200,7 +206,7 @@
   }
   window.addEventListener('cubica:auth-ready',()=>{
     const next=identity();if(next!==activeOwner){epoch++;activeOwner=next;receipt=null;options=null;if(deferredDraft?.owner!==next)deferredDraft=null;el('commercial-receipt')&&(el('commercial-receipt').hidden=true);el('commercial-recovery')&&(el('commercial-recovery').hidden=true);el('checkout-layout')&&(el('checkout-layout').hidden=false);locked(false);el('commercial-fields')&&(el('commercial-fields').innerHTML='');}
-    loadOptions();if(el('commercial-receipt'))recover();
+    loadOptions();if(el('commercial-receipt'))recover({automatic:true});
   });
   document.addEventListener('DOMContentLoaded',mount);
   window.cubicaCommercial={submit,recover,openReceipt,customerAction,receiptHtml,buildPayload,loadOptions};

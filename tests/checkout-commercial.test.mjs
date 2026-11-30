@@ -173,3 +173,12 @@ test('bank form sends transfer instructions and expected version only after expl
  await h.ctx.window.cubicaCommercialAdmin.settings();const form=h.root.querySelector('[data-bank]');form.querySelector('[name="transfer_instructions"]').value='QA modified';form.onsubmit({preventDefault(){}});await tick();assert.equal(calls.filter(x=>x.n==='admin_save_checkout_settings').length,0);
  h.accept=true;form.onsubmit({preventDefault(){}});await tick();const write=calls.find(x=>x.n==='admin_save_checkout_settings');assert.equal(write.a.p_expected_version,8);assert.equal(write.a.p_transfer_instructions,'QA modified');
 });
+
+test('saved guest capability requires explicit recovery after an account transition; cancellation reads nothing',async()=>{
+ const h=await setup();await h.api.submit();let needs=true;
+ h.ctx.window.cubicaSessionPrivacy={guestRecoveryNeedsConfirmation:()=>needs,authorizeGuestRecovery:()=>needs=false};
+ h.ctx.session={supabaseUserId:'SYNTHETIC_A',role:'customer'};h.emit('cubica:auth-ready');await tick();h.ctx.session=null;const before=h.calls.filter(c=>['reconcile_checkout','get_checkout_receipt'].includes(c.n)).length;h.emit('cubica:auth-ready');await tick();
+ assert.equal(h.calls.filter(c=>['reconcile_checkout','get_checkout_receipt'].includes(c.n)).length,before);assert.equal(h.root.querySelector('#commercial-receipt').hidden,true);assert.ok(h.storage.has('cubica_commercial_checkout_v1:guest'));
+ await h.api.recover();assert.equal(h.calls.filter(c=>['reconcile_checkout','get_checkout_receipt'].includes(c.n)).length,before);
+ h.accept=true;await h.api.recover();assert.equal(needs,false);assert.equal(h.root.querySelector('#commercial-receipt').hidden,false);
+});
