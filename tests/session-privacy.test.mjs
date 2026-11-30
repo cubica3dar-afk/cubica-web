@@ -72,3 +72,8 @@ test('shared checkout transport rejects late creation response without retry or 
  const h=harness();h.login();const response=pending();let sent=0;h.client.auth={getSession:async()=>({data:{session:auth()}})};Object.assign(h.ctx.window.CUBICA_CONFIG,{turnstileSiteKey:'synthetic',supabaseUrl:'http://127.0.0.1',supabasePublishableKey:'synthetic'});h.ctx.AbortSignal=AbortSignal;h.ctx.fetch=()=>{sent++;return response.promise;};vm.runInContext(source('js/turnstile-ui.js'),h.ctx);
  const result=h.ctx.window.cubicaTurnstile.createOrder({});await new Promise(r=>setImmediate(r));h.api.end();response.resolve({ok:true,json:async()=>({order_id:'SYNTHETIC'})});await assert.rejects(result,e=>e.code==='SESSION_CHANGED');assert.equal(sent,1);
 });
+
+ test('logout removes hidden analytics customer details and administrative summaries',()=>{
+ const h=harness();h.login();const ids=['analytics-customers-table','analytics-summary-cards','analytics-sales-breakdown','analytics-products-table','analytics-production-grid','sales-chart'];
+ for(const id of ids)h.node(id).textContent='SYNTHETIC PRIVATE';h.api.end();for(const id of ids)assert.equal(h.node(id).textContent,'',id);
+});

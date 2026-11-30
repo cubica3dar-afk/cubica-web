@@ -18,7 +18,7 @@
     generation++;clearTimeout(timer);timer=null;context=null;
     session=null;orders=[];window.budgetRows=[];window.cubicaAnalyticsEvents=[];
     purge(null,closing);
-    for(const id of ['orders-list','orders-pagination','budget-history-list','budget-detail','budget-pagination','budget-items-list','budget-review-summary','order-management-content','inventory-history-content','analytics-kpis','commercial-receipt','commercial-recovery','delivery-admin-content','order-delivery-panel']){
+    for(const id of ['orders-list','orders-pagination','budget-history-list','budget-detail','budget-pagination','budget-items-list','budget-review-summary','order-management-content','inventory-history-content','analytics-kpis','analytics-customers-table','analytics-summary-cards','analytics-sales-breakdown','analytics-products-table','analytics-production-grid','sales-chart','commercial-receipt','commercial-recovery','delivery-admin-content','order-delivery-panel']){
       const node=document.getElementById(id);if(node){node.textContent='';if(node.dataset)delete node.dataset.quote;if(id.startsWith('commercial-'))node.hidden=true;}
     }
     for(const node of document.querySelectorAll('#section-budget input,#section-budget textarea,#orders-search'))node.value='';
