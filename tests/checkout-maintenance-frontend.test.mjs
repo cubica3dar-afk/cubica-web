@@ -55,5 +55,5 @@ test('current Turnstile client surfaces maintenance without retrying or reportin
  await assert.rejects(ctx.window.cubicaTurnstile.createOrder({}),e=>e.code==='order_checkout_maintenance'&&/temporalmente cerradas/.test(e.message));assert.equal(calls,1);
 });
 test('cache version refers to the new maintenance message',()=>{
- assert.match(fs.readFileSync(new URL('../index.html',import.meta.url),'utf8'),/js\/turnstile-ui\.js\?v=checkout-maintenance1/);
+ assert.match(fs.readFileSync(new URL('../index.html',import.meta.url),'utf8'),/js\/turnstile-ui\.js\?v=session-privacy1/);
 });

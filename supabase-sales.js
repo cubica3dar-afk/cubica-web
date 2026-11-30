@@ -9,6 +9,11 @@
   let salesLoading=false;
   let salesReady=false;
 
+  let generation=0;
+  const capture=()=>({generation,owner:session?.supabaseUserId,role:session?.role,privacy:window.cubicaSessionPrivacy?.capture()});
+  const current=t=>t.generation===generation&&t.owner===session?.supabaseUserId&&t.role===session?.role&&(!window.cubicaSessionPrivacy||window.cubicaSessionPrivacy.current(t.privacy))&&(t.role!=='admin'||adminAccessAllowed());
+  window.addEventListener('cubica:auth-ready',()=>{generation++;salesLoading=false;salesReady=false;orders=[];});
+
   function setBadge(text,mode="ok"){
     if(typeof updateServerBadge==="function") updateServerBadge(text,mode);
   }
@@ -115,18 +120,21 @@
   async function loadSalesFromSupabase({migrateLocal=true}={}){
     if(!adminAccessAllowed() || salesLoading) return;
     salesLoading=true;
+    const ticket=capture();
     try{
       setBadge("Datos: Supabase…","pending");
 
       const localOrders=read(STORAGE.orders,[]);
       let remote=await fetchRemoteSales();
 
+      if(!current(ticket))return;
       let migratedOrders=0;
       if(migrateLocal){
         migratedOrders=await migrateLocalOrders(localOrders,remote.orderRows);
         if(migratedOrders) remote=await fetchRemoteSales();
       }
 
+      if(!current(ticket))return;
       orders=remote.orderRows.map(remoteOrderToLocal);
       writeLocal(STORAGE.orders,orders);
       salesReady=true;
@@ -141,10 +149,11 @@
         toast(`Supabase: migrados ${migratedOrders} pedido(s).`);
       }
     }catch(err){
+      if(!current(ticket))return;
       console.error("Ventas/presupuestos Supabase",err);
       setBadge("Supabase: ventas sin sincronizar","error");
     }finally{
-      salesLoading=false;
+      if(current(ticket))salesLoading=false;
     }
   }
   window.loadCubicaSalesFromSupabase=loadSalesFromSupabase;
@@ -152,22 +161,25 @@
   async function loadCustomerOrdersFromSupabase(){
     if(session?.role!=="customer" || salesLoading) return;
     salesLoading=true;
+    const ticket=capture();
     try{
       const {data,error}=await client.rpc("get_customer_orders");
       if(error) throw error;
 
+      if(!current(ticket))return;
       orders=(data||[]).map(remoteOrderToLocal);
       writeLocal(STORAGE.orders,orders);
       salesReady=true;
       renderOrders();
     }catch(err){
+      if(!current(ticket))return;
       console.error("Pedidos del cliente",err);
       const msg=String(err?.message||"");
       if(/permission|policy|row-level|42501/i.test(msg)){
         toast("Falta activar el acceso seguro a tus pedidos en Supabase.");
       }
     }finally{
-      salesLoading=false;
+      if(current(ticket))salesLoading=false;
     }
   }
   window.loadCubicaCustomerOrdersFromSupabase=loadCustomerOrdersFromSupabase;
@@ -197,6 +209,7 @@
     if(!cart.length) return toast("El carrito está vacío.");
 
     orderSubmitting=true;
+    const ticket=capture();
     const form=e.target;
     const submitBtn=e.submitter||e.target.querySelector('button[type="submit"]');
     const originalText=submitBtn?.textContent||"Confirmar pedido";
@@ -206,6 +219,7 @@
       if(!window.cubicaDelivery)throw new Error("No se pudo cargar la selección de entrega. Recargá la página.");
       window.cubicaValidateCheckout?.();
       await window.cubicaDelivery.validate();
+      if(!current(ticket))return;
       const delivery=window.cubicaDelivery.payload();
       const name=window.cubicaCheckoutBuyerName?.()||$("customer-name").value.trim();
       const email=$("customer-email").value.trim();
@@ -249,7 +263,9 @@
         throw protectionError;
       }
       orderPayload.turnstile_token=await window.cubicaTurnstile.requireToken();
+      if(!current(ticket))return;
       const data=await window.cubicaTurnstile.createOrder(orderPayload);
+      if(!current(ticket))return;
 
       const result=data||{};
       const order={
@@ -274,6 +290,7 @@
       if(session?.role==="admin") await loadSalesFromSupabase({migrateLocal:false});
       else if(session?.role==="customer") await loadCustomerOrdersFromSupabase();
 
+      if(!current(ticket))return;
       if(typeof window.cubicaTrackEvent==="function"){
         window.cubicaTrackEvent("purchase",null,{
           order_number:order.orderNumber||"",
@@ -287,6 +304,7 @@
       form.reset();
       window.cubicaCheckoutComplete?.(order);
     }catch(err){
+      if(!current(ticket))return;
       console.error("Pedido Supabase",err);
       window.cubicaTurnstile?.handleFailure(err);
       toast(err.message||"No se pudo registrar el pedido.");
@@ -298,9 +316,11 @@
   }
 
   window.addEventListener("cubica:auth-ready",async(e)=>{
+    const ticket=capture();
     if(e.detail?.role==="admin"&&e.detail?.mfa?.accessAllowed===true) await loadSalesFromSupabase({migrateLocal:true});
     if(e.detail?.role==="customer"){
       if(typeof window.cubicaClaimCustomerGuestOrders==="function")await window.cubicaClaimCustomerGuestOrders();
+      if(!current(ticket))return;
       await loadCustomerOrdersFromSupabase();
     }
     if(!e.detail?.role){

@@ -44,6 +44,8 @@
   window.cubicaDismissAuthCallback=clearPasswordRecovery;
 
   const client = window.supabase.createClient(url, key);
+  const privacy=window.cubicaSessionPrivacy;
+  privacy?.protect(client);
   window.cubicaSupabase = client;
 
   let catalogLoadedFromSupabase = false;
@@ -86,7 +88,8 @@
     }
   }
 
-  async function applySupabaseSession(sbSession, showToast=false){
+  async function applySupabaseSession(sbSession, showToast=false, ticket=privacy?.begin(sbSession)){
+    if(privacy&&(ticket===null||!privacy.current(ticket)))return;
     if(!sbSession?.user){
       session = null;
       localStorage.removeItem(STORAGE.session);
@@ -96,7 +99,9 @@
     }
 
     const profile = await profileFor(sbSession.user);
+    if(privacy&&!privacy.current(ticket))return;
     const adminMfa=await adminMfaStatusFor(profile);
+    if(privacy&&!privacy.current(ticket))return;
     const metadata=sbSession.user.user_metadata||{};
     const rawProviders=Array.isArray(sbSession.user.app_metadata?.providers)
       ? sbSession.user.app_metadata.providers
@@ -600,6 +605,7 @@
   }
 
   async function signOutCubica(){
+    privacy?.end();
     const {error}=await client.auth.signOut();
     if(error) throw error;
     clearPasswordRecovery();
@@ -616,8 +622,10 @@
   window.cubicaUpdatePassword=updatePassword;
   window.cubicaSignOut=signOutCubica;
   window.cubicaRefreshSupabaseSession=async function(){
+    const ticket=privacy?.capture();
     const {data,error}=await client.auth.getSession();
     if(error)throw error;
+    if(privacy&&!privacy.current(ticket))return null;
     await applySupabaseSession(data.session,false);
     return data.session;
   };
@@ -626,6 +634,7 @@
   // Diferir el trabajo para liberar el bloqueo interno de Auth antes de usar su API.
   let authQueue=Promise.resolve();
   client.auth.onAuthStateChange((event,newSession)=>{
+    const ticket=privacy?.begin(newSession,event);
     const userId=newSession?.user?.id;
     if(event==="SIGNED_OUT"){
       clearPasswordRecovery();
@@ -642,11 +651,13 @@
     setTimeout(()=>{
       authQueue=authQueue.then(async()=>{
         await domReady;
+        if(privacy&&(ticket===null||!privacy.current(ticket)))return;
         if(callbackFailed || (recoveryPending && !recoveryActive)){
           window.dispatchEvent(new CustomEvent("cubica:recovery-invalid"));
           return;
         }
-        await applySupabaseSession(newSession,false);
+        await applySupabaseSession(newSession,false,ticket);
+        if(privacy&&!privacy.current(ticket))return;
         if(recoveryActive && newSession?.user){
           window.dispatchEvent(new CustomEvent("cubica:password-recovery"));
           return;
