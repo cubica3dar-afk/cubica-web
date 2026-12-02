@@ -625,17 +625,21 @@
     const ticket=privacy?.capture();
     const {data,error}=await client.auth.getSession();
     if(error)throw error;
-    if(privacy&&!privacy.current(ticket))return null;
+    if(privacy&&!privacy.current(ticket)){await authQueue;return null;}
     await applySupabaseSession(data.session,false);
+    await authQueue;
     return data.session;
   };
 
   // Suscribirse antes de getSession o consultas: PASSWORD_RECOVERY no se repite.
   // Diferir el trabajo para liberar el bloqueo interno de Auth antes de usar su API.
   let authQueue=Promise.resolve();
+  let observedAuthUser=null;
   client.auth.onAuthStateChange((event,newSession)=>{
+    const userId=newSession?.user?.id||null;
+    const effectiveSignIn=event==="SIGNED_IN"&&userId!==null&&userId!==observedAuthUser;
+    observedAuthUser=userId;
     const ticket=privacy?.begin(newSession,event);
-    const userId=newSession?.user?.id;
     if(event==="SIGNED_OUT"){
       clearPasswordRecovery();
     }else if(!callbackFailed && userId && (event==="PASSWORD_RECOVERY" ||
@@ -648,8 +652,8 @@
     }else if(recoveryActive && sessionStorage.getItem(recoveryStorageKey)!==userId){
       clearPasswordRecovery();
     }
-    setTimeout(()=>{
-      authQueue=authQueue.then(async()=>{
+    const authDeferred=new Promise(resolve=>setTimeout(resolve,0));
+    authQueue=authQueue.then(()=>authDeferred).then(async()=>{
         await domReady;
         if(privacy&&(ticket===null||!privacy.current(ticket)))return;
         if(callbackFailed || (recoveryPending && !recoveryActive)){
@@ -669,12 +673,11 @@
           }
         }
         if((session?.role==="admin"&&window.cubicaAdminMfaAccessAllowed?.()===true)||!newSession?.user||!catalogLoadedFromSupabase) await loadCatalogFromSupabase();
-        if(!recoveryActive && ["INITIAL_SESSION","SIGNED_IN"].includes(event)){
+        if(!recoveryActive && (event==="INITIAL_SESSION"||effectiveSignIn)){
           const opened=window.cubicaOpenCheckoutLink?.()||window.cubicaOpenOrdersLink?.()||window.cubicaOpenProductLink?.();
           if(!opened && event==="SIGNED_IN" && session?.role==="customer") showSection("store");
         }
       }).catch(err=>console.error("No se pudo sincronizar la sesión",err));
-    },0);
   });
 
   document.addEventListener("DOMContentLoaded",()=>{

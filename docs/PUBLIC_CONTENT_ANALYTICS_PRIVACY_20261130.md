@@ -54,3 +54,22 @@ Ejecutar `pnpm run test:public-privacy` y `pnpm run test:public-privacy-browser`
 4. Verificar alias/PII/analítica con cuentas y datos sintéticos autorizados. Recargar para habilitar el alias en pestañas abiertas antes de instalar sus RPC.
 5. Las pestañas con emisores antiguos pueden recibir rechazo de metadata al instalar el backend estricto; esto puede perder eventos hasta recargarlas, pero no debe bloquear pedidos. No introducir aceptación general de JSON para ocultar esa incompatibilidad.
 6. Si se detecta regresión, detener nuevas acciones y evaluar un arreglo compatible. No restaurar datos ni revertir automáticamente SQL.
+
+## Ajuste final de navegación y sincronización MFA — 01/12/2026
+
+Preparado sobre este PR, sin modificar SQL, RLS, mantenimiento ni contratos comerciales.
+
+- Navegación: se registra el usuario observado en los eventos Auth; INITIAL_SESSION conserva los enlaces iniciales, SIGNED_IN solo vuelve a procesar navegación al establecer una identidad nueva. Reafirmaciones de la misma cuenta y TOKEN_REFRESHED conservan la sección. SIGNED_OUT reinicia la identidad observada. La barrera de privacidad sigue procesando todos los eventos.
+- MFA: una regresión local reprodujo que la actualización explícita terminaba antes de aplicar la cola Auth cuando getSession quedaba invalidado por una transición. Ahora espera esa cola sin aplicar la respuesta obsoleta. El formulario comprueba la misma identidad administrativa, AAL2 y acceso permitido antes de anunciar éxito. No se concede acceso desde una bandera local nueva ni se sustituye la consulta backend.
+- Este mecanismo explica una carrera compatible con lo informado, pero no demuestra por sí solo la causa exacta de aquella ejecución productiva. Falta confirmar el candidato mediante Auth/PostgREST reales y entrada manual del titular.
+- Cachés: supabase-bridge.js usa session-navigation1; mfa-ui.js usa mfa-sync1.
+
+Pruebas: 8 regresiones nuevas de navegación, 3 de sincronización explícita, 16 de privacidad, suites admin-mfa y mfa-pending-data, y 5 comprobaciones de mantenimiento frontend aprobadas. Se ejecutaron sintaxis y diff --check. Las regresiones usan servicios simulados; no se presentan como MFA productivo real. Se reutiliza la evidencia SQL anterior porque no cambió la migración.
+
+Las comprobaciones reales ya aprobadas con test1/test2 conservan su alcance: perfiles propios, aislamiento bidireccional, logout, respuesta tardía real descartada, cambio de cuenta, carrito y restauración de valores sintéticos. No certifican aislamiento productivo de pedidos. La limpieza simultánea entre pestañas y la habilitación inmediata tras MFA del candidato requieren confirmación real adicional.
+
+Se preparó una vista temporal local, excluida de Git, que sirve el candidato y permite Auth/MFA reales y lectura del propio perfil; bloquea consultas comerciales y escrituras ajenas a Auth. No usar OAuth/Google en ese origen local ni cambiar configuraciones de Auth para forzarlo. Sus bloqueos pueden mostrar avisos de datos no disponibles y no representan fallos de los módulos comerciales.
+
+No integrar ni aplicar la migración hasta completar las comprobaciones obligatorias y actualizar, verificar y replicar el respaldo cifrado según la secuencia del PR. Mantener compras abiertas y PR #7 sin fusionar.
+
+Verificación adicional del 02/12/2026: la cola Auth registra inmediatamente los eventos recibidos y difiere solamente su ejecución; la espera explícita incluye la transición MFA aunque aún no haya corrido el temporizador. Las 27 regresiones focalizadas y ambas suites MFA aprobaron. La vista local permite la ruta de login (comprobado con transporte simulado); un rechazo real de credenciales impidió aún completar MFA con el candidato. No se cambiaron contraseñas ni configuración Auth.
