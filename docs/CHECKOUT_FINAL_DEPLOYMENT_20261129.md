@@ -58,4 +58,19 @@ El nuevo argumento opcional `p_transfer_instructions` mantiene las llamadas SQL 
 
 Cada pedido de tienda nuevo copia banco, titular, CBU, alias, contacto, instrucciones y versión desde la fila de configuración bloqueada en backend. Los pedidos anteriores no reciben datos bancarios retroactivos. Un pedido histórico sin contrato comercial sigue en su gestión anterior; un acuerdo de presupuesto sin snapshot muestra la ausencia de instrucciones originales y exige coordinación. No existe reasignación bancaria excepcional.
 
-**Bloqueante adicional antes de desplegar:** respuesta tardía de pedidos después de cerrar sesión, reproducida con fixtures sobre main y PR. Resolver mediante autorización separada; no confundir este defecto de caché del navegador con un bypass de RLS. Revisar también la protección de datos introducidos en opiniones. Diagnóstico y evidencias: `CHECKOUT_COMMERCIAL_SECURITY_AND_PRIVACY_20261129.md`. El push de la rama no autoriza merge, cierre ni despliegue.
+**Hallazgo histórico resuelto por PR #9 y PR #10:** respuesta tardía y privacidad de opiniones; consultar la actualización del 05/12 al final. Diagnóstico y evidencias: `CHECKOUT_COMMERCIAL_SECURITY_AND_PRIVACY_20261129.md`. El push de la rama no autoriza merge, cierre ni despliegue.
+
+
+## Integración final de privacidad — 05/12/2026
+
+Main incorporado mediante merge normal: 7e8568893b65243b1c1d45b8448b47c43894cc2e. PR #10 publicado en Pages; migración 20261130105010 registrada exclusivamente (48 migraciones). Mantenimiento permanece abierto, versión 1. No aplicar nuevamente mantenimiento ni privacidad durante el despliegue comercial.
+
+Único conflicto: package.json, resuelto preservando ambas listas de scripts y las mismas dependencias. index.html se combinó automáticamente; conserva cachés comerciales y session-identity1/session-navigation1/mfa-sync1/community-privacy1/analytics-privacy1. No cambiaron supabase-sales, módulos comerciales, Edge create-order, migración comercial, Turnstile ni barrera de mantenimiento respecto del head comercial anterior.
+
+Regresiones afectadas: 121 pruebas de checkout + MFA pending; 53 pruebas de privacidad, navegación, MFA, identidad, analítica y mantenimiento frontend; admin-mfa y community-stage-b aprobadas. DOM/Auth/RPC simulados, sin pedidos productivos. No repetir PostgreSQL comercial: contrato SQL sin cambios. La recuperación esencial del respaldo pre-PR10 sí utilizó PostgreSQL real aislado (21 comprobaciones; 1158 objetos coincidentes).
+
+QA real de sesiones reutilizada: aislamiento bidireccional de perfiles, respuestas tardías, cambio de cuenta y carrito; MFA inmediato confirmado manualmente; cierre en pestaña duplicada confirmado con interfaz/SDK sin sesión y RPC administrativa rechazada 42501. No equivale a prueba integral de checkout ni aislamiento productivo de pedidos.
+
+Secuencia comercial vigente: autorización independiente del SHA final y configuración; respaldo actualizado/replicado; cierre AAL2 y drenaje; nuevo snapshot con cierre confirmado; Edge; exclusivamente migración comercial 20261124145228; frontend; configuración bancaria y puntos de retiro aprobados; verificaciones; autorización independiente de reapertura y compra controlada. La reapertura permite clientes reales. Conservar cambios comerciales posteriores al respaldo, no restaurar conteos ni datos antiguos.
+
+Preparar banco/titular/CBU/alias, contacto e instrucciones, puntos de retiro y qué información será pública/privada. Uber deshabilitado. Auth/PostgREST/Turnstile del flujo completo y compra controlada siguen pendientes. Contingencia: detenerse, identificar fase, conservar cierre si se autorizó; no rollback ni restauración automática. No basta revertir frontend para deshacer contratos SQL/Edge.

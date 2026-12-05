@@ -231,7 +231,15 @@ function renderWelcome(){
   }
 }
 function renderProfile(){
-  if(!session)return;
+  if(!session){
+    for(const id of ["profile-page-name","profile-page-email","profile-page-provider","profile-page-subtitle","profile-page-account-type"]){
+      const el=$(id); if(el)el.textContent="";
+    }
+    const img=$("profile-page-avatar"),fallback=$("profile-page-avatar-fallback");
+    if(img){img.removeAttribute("src");img.classList.add("hidden");}
+    if(fallback)fallback.classList.remove("hidden");
+    return;
+  }
 
   const isAdmin=session.role==="admin";
   const name=$("profile-page-name");
@@ -272,6 +280,10 @@ function renderProfile(){
   }
 }
 function renderApp(){
+  const redirectPrivate=!session&&["profile","orders","mfa","stock-finished","stock-supplies","budget","analytics","community","delivery","configuration"].some(id=>{
+    const page=$("section-"+id);
+    return page&&!page.classList.contains("hidden");
+  });
   $("app").classList.remove("hidden");
   const mfaPending=Boolean(window.cubicaAdminMfaChallengeRequired?.());
   document.body.classList.toggle("mfa-pending",mfaPending);
@@ -312,6 +324,7 @@ function renderApp(){
   setupNav();
   renderProducts();
   renderCart();
+  if(redirectPrivate)showSection("login");
 }
 
 window.cubicaShellInternals={accountSidebarEligible,shouldPinAccountSidebar,refreshAccountSidebarLayout};

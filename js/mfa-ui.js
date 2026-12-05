@@ -136,12 +136,14 @@
     event?.preventDefault();if(busy||!isAdmin())return;
     const factorId=el("mfa-challenge-factor")?.value,code=cleanCode(el("mfa-challenge-code")?.value);
     if(!factorId||code.length!==6)return message("mfa-challenge-message","Ingresá los seis dígitos de tu aplicación.","error");
+    const verifyingUser=session?.supabaseUserId;
     busy=true;el("mfa-challenge-submit").disabled=true;message("mfa-challenge-message","Verificando…","info");
     try{
       const {error}=await window.cubicaSupabase.auth.mfa.challengeAndVerify({factorId,code});
       if(error)throw error;
       el("mfa-challenge-code").value="";
       await window.cubicaRefreshSupabaseSession?.();
+      if(!verifyingUser||session?.supabaseUserId!==verifyingUser||session?.adminMfaAal!=="aal2"||!hasAdminAccess())throw new Error("MFA state not confirmed");
       await refresh({route:false});
       message("mfa-challenge-message","Identidad verificada. Ya podés usar las herramientas administrativas.","success");
       showSection("profile");

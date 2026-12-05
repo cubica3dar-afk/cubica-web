@@ -815,3 +815,9 @@ body.account-sidebar-pinned .container{width:min(1240px,calc(100% - 300px));marg
   #site-configuration-app .site-list-tools:has(#phrase-search){grid-template-columns:minmax(0,1fr) 90px;min-width:0}
   #faq-search,#phrase-search,#faq-page-size,#phrase-page-size{width:100%;min-width:0;box-sizing:border-box}
 }
+
+/* Public alias stays separate from private account fields. */
+#community-alias-form{display:grid;gap:10px;min-width:0;margin-top:20px}
+#community-public-alias{width:100%;min-width:0;box-sizing:border-box}
+#community-alias-form button{justify-self:start;max-width:100%;white-space:normal}
+#community-privacy-warning{overflow-wrap:anywhere}
