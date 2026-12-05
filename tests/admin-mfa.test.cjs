@@ -14,7 +14,7 @@ const client={auth:{mfa:{
  challengeAndVerify:async({code})=>code==='123456'?{data:{},error:null}:{data:null,error:{message:'invalid totp code'}},
  unenroll:async()=>({data:{},error:null})
 }}};
-const ctx={console:{log:x=>logs.push(x),error:x=>logs.push(x)},document:{getElementById:node,addEventListener:(type,fn)=>handlers[type]=fn},window:{session:{role:'admin',adminMfaEnforcement:false,adminMfaAal:'aal1'},cubicaSupabase:client,cubicaRefreshSupabaseSession:async()=>{},cubicaSignOut:async()=>{ctx.signedOut=true;ctx.session=null},addEventListener:(type,fn)=>windowHandlers[type]=fn,confirm:()=>true},session:{role:'admin'},showSection:id=>ctx.lastSection=id,escapeHtml:String,setTimeout,toast:()=>{},CustomEvent:function(){}};
+const ctx={console:{log:x=>logs.push(x),error:x=>logs.push(x)},document:{getElementById:node,addEventListener:(type,fn)=>handlers[type]=fn},window:{session:{role:'admin',adminMfaEnforcement:false,adminMfaAal:'aal1'},cubicaSupabase:client,cubicaRefreshSupabaseSession:async()=>{},cubicaSignOut:async()=>{ctx.signedOut=true;ctx.session=null},addEventListener:(type,fn)=>windowHandlers[type]=fn,confirm:()=>true},session:{role:'admin',supabaseUserId:'synthetic-admin'},showSection:id=>ctx.lastSection=id,escapeHtml:String,setTimeout,toast:()=>{},CustomEvent:function(){}};
 ctx.window.cubicaAdminMfaAccessAllowed=()=>ctx.session?.role!=="admin"||ctx.session?.adminMfaEnforcement!==true||ctx.session?.adminMfaAccessAllowed===true;
 ctx.window.cubicaAdminMfaChallengeRequired=()=>ctx.session.role==='admin'&&ctx.session.adminMfaEnforcement===true&&ctx.session.adminMfaAccessAllowed!==true;
 vm.createContext(ctx);vm.runInContext(source,ctx);handlers.DOMContentLoaded();
@@ -34,6 +34,10 @@ vm.createContext(ctx);vm.runInContext(source,ctx);handlers.DOMContentLoaded();
  node('mfa-challenge-factor').value='verified-1';node('mfa-challenge-code').value='000000';
  await ctx.window.cubicaAdminMfa.verifyChallenge({preventDefault(){}});
  assert.match(node('mfa-challenge-message').textContent,/no es válido/i);
+ node('mfa-challenge-code').value='123456';
+ await ctx.window.cubicaAdminMfa.verifyChallenge({preventDefault(){}});
+ assert.equal(ctx.lastSection,'mfa','successful challenge alone must not bypass pending backend AAL2 status');
+ ctx.window.cubicaRefreshSupabaseSession=async()=>{ctx.session.adminMfaAal='aal2';ctx.session.adminMfaAccessAllowed=true;};
  node('mfa-challenge-code').value='123456';
  await ctx.window.cubicaAdminMfa.verifyChallenge({preventDefault(){}});
  assert.equal(ctx.lastSection,'profile');
