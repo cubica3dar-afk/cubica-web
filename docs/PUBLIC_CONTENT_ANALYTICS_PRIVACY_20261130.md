@@ -73,3 +73,19 @@ Se preparó una vista temporal local, excluida de Git, que sirve el candidato y 
 No integrar ni aplicar la migración hasta completar las comprobaciones obligatorias y actualizar, verificar y replicar el respaldo cifrado según la secuencia del PR. Mantener compras abiertas y PR #7 sin fusionar.
 
 Verificación adicional del 02/12/2026: la cola Auth registra inmediatamente los eventos recibidos y difiere solamente su ejecución; la espera explícita incluye la transición MFA aunque aún no haya corrido el temporizador. Las 27 regresiones focalizadas y ambas suites MFA aprobaron. La vista local permite la ruta de login (comprobado con transporte simulado); un rechazo real de credenciales impidió aún completar MFA con el candidato. No se cambiaron contraseñas ni configuración Auth.
+
+## Reanudación 2026-12-05: identidad residual después del cierre
+
+Referencias remotas verificadas: main 5bf1d278fda7e05644d99bc30226baf15f520e1c; PR10 Draft 87ee827bffb2edfc2665f74f7ebdbe0481bbbbeb; PR7 Draft eca5ed295f28d0c9c5b3f9b9cd48f5eb25c3b1d0.
+
+Defecto reproducido con DOM sintético: renderProfile retornaba con sesión nula sin borrar nombre, correo, proveedor, tipo de cuenta ni avatar. renderApp tampoco redirigía la sección privada visible. Corrección local: borrar estos elementos incluso ocultos y redirigir a login solo cuando desaparece la sesión en una sección privada. Conservar navegación pública y reafirmación de la misma sesión. Caché ui-shell: session-identity1.
+
+Validación local: 42 pruebas Node (15 nuevas de limpieza/navegación, 27 existentes de privacidad/navegación/MFA), admin-mfa, mfa-pending-data y experience-ui aprobadas; sintaxis y diff --check correctos. DOM/Auth simulados; no prueban la sesión real entre pestañas.
+
+Lectura productiva acotada: 47 migraciones, privacidad no instalada, mantenimiento abierto. admin_checkout_maintenance_status exige auth.uid, AAL2 y private.is_admin; anon no tiene EXECUTE. La prueba real desde la pestaña después del cierre está pendiente: vista local protegida permite únicamente esta RPC adicional de lectura, mostrando aceptación/error sin cuerpo de respuesta. No se considera un bloqueo del guard local como rechazo backend. No se extraen ni conservan tokens.
+
+La publicación y actualización del respaldo quedan condicionadas al diagnóstico real y la comprobación visual pendiente. No se realizaron escrituras comerciales ni migraciones. Esta prueba no acredita revocación instantánea de tokens previamente copiados: Supabase mantiene su validez hasta expiración; comprueba las credenciales utilizadas por la pestaña tras el cierre.
+
+### Cierre entre pestañas: comprobación real aprobada
+
+El usuario confirmó la desaparición de identidad y la redirección al login. Captura del diagnóstico protegido: sesionInterfaz=false, sesionSDK=false, errorAuth=null; get_admin_mfa_status rechazado con 42501; admin_checkout_maintenance_status rechazado con 42501 (consultaAdministrativaAceptada=false); identidadVisualPresente=false, avatarPresente=false, perfilVisible=false. Son consultas reales de Auth/PostgREST desde la pestaña posterior al cierre, no respuestas simuladas ni QA_SCOPE_BLOCKED. La prueba acredita este cierre y el bloqueo de la consulta administrativa protegida, no una ejecución de todas las operaciones administrativas ni revocación de JWT previamente extraídos. No se crearon pedidos. La conservación del carrito y el rechazo de respuestas tardías reutilizan la evidencia previa, sin declararlos repetidos en esta captura.
