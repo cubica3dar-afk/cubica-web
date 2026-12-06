@@ -49,6 +49,36 @@ try{
  await db.query("insert into public.products(id,name,price,stock) values('under','QA under',19999,50),('limit','QA limit',20000,50),('over','QA over',20001,50),('cheap','QA cheap',1000,50)");
  const historical=await scalar(db,"insert into public.orders(total,status,payment) values(100,'Entregado','Efectivo') returning id v");
  await db.query(read('supabase/migrations/20261124145228_checkout_commercial_launch.sql'));
+ // Portable Windows PostgreSQL has no safeupdate DLL. This statement trigger is an
+ // explicit test double of its rejection rule; real PostgreSQL executes the RPC/rollback.
+ await db.query(`create function private.qa_safeupdate_guard() returns trigger language plpgsql as $$
+ begin
+ if pg_get_functiondef('public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean,text)'::regprocedure)
+ ~ 'update private.checkout_settings set[^;]*version=version\\+1;' then
+ raise exception 'UPDATE requires a WHERE clause' using errcode='21000'; end if;
+ return null; end; $$;
+ create trigger qa_safeupdate before update on private.checkout_settings for each statement execute function private.qa_safeupdate_guard();`);
+ await auth(db,adminId,true);
+ const configBefore=await scalar(db,'select to_jsonb(s) v from private.checkout_settings s');
+ const aclBefore=await scalar(db,"select proacl::text v from pg_proc where oid='public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean,text)'::regprocedure");
+ await test('original RPC reproduces safeupdate rejection with explicit guard double; no data or audit changes',async()=>{
+ await assert.rejects(db.query("select public.admin_save_checkout_settings(1,$1,'QA',false,false)",[{}]),e=>e.code==='21000'&&e.message==='UPDATE requires a WHERE clause');
+ assert.deepEqual(await scalar(db,'select to_jsonb(s) v from private.checkout_settings s'),configBefore);
+ assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),0);
+ });
+ const patch=read('supabase/migrations/20261206230853_checkout_settings_safeupdate.sql');
+ await test('incremental migration changes no configuration and preserves ACL; rollback restores old function',async()=>{
+ await db.query(patch.replace(/commit;\s*$/,'rollback;'));
+ await assert.rejects(db.query("select public.admin_save_checkout_settings(1,$1,'QA',false,false)",[{}]),e=>e.code==='21000');
+ await db.query(patch);
+ assert.deepEqual(await scalar(db,'select to_jsonb(s) v from private.checkout_settings s'),configBefore);
+ assert.equal(await scalar(db,"select proacl::text v from pg_proc where oid='public.admin_save_checkout_settings(integer,jsonb,text,boolean,boolean,text)'::regprocedure"),aclBefore);
+ });
+ await test('missing singleton rejects without writes or audit',async()=>{
+ await db.query('begin');await db.query('delete from private.checkout_settings where singleton=true');
+ await assert.rejects(db.query("select public.admin_save_checkout_settings(1,$1,'QA',false,false)",[{}]),e=>e.code==='40001');await db.query('rollback');
+ });
+ await auth(db);
  await db.query('grant usage on schema private to anon,authenticated');
  const opts=()=>scalar(db,'select public.get_checkout_options() v');
  let sv=1;const setting=async(uber=false)=>{const r=await scalar(db,"select public.admin_save_checkout_settings($1,$2,'QA contact',true,$3) v",[sv,{cbu:'0000000000000000000000',holder:'QA SYNTHETIC',bank:'QA BANK'},uber]);sv=r.settings.version;return r;};
@@ -166,6 +196,17 @@ try{
   const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');await a.query('begin');await config(a,bankB);
   const pending=create(b,request());await observe(pa,pb);await a.query('rollback');const order=await pending;
   assert.deepEqual((await receipt(db,order.order_id)).options.bank,bankA);assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),count);
+ });
+ await test('two independent settings edits serialize; stale loser cannot overwrite bank or audit',async()=>{
+ const a=await connect(),b=await connect();await auth(a,adminId,true);await auth(b,adminId,true);
+ const v=await scalar(db,'select version v from private.checkout_settings where singleton');
+ const count=await scalar(db,'select count(*)::int v from private.checkout_configuration_audit');
+ const pidA=await scalar(a,'select pg_backend_pid() v'),pidB=await scalar(b,'select pg_backend_pid() v');assert.notEqual(pidA,pidB);
+ await a.query('begin');await a.query("select public.admin_save_checkout_settings($1,$2,'QA winner',true,false)",[v,bankA]);
+ const pending=b.query("select public.admin_save_checkout_settings($1,$2,'QA loser',true,false)",[v,bankB]).then(()=>({ok:true}),e=>({code:e.code}));
+ await observe(pidA,pidB);await a.query('commit');assert.equal((await pending).code,'40001');
+ const saved=await scalar(db,'select to_jsonb(s) v from private.checkout_settings s');assert.equal(saved.version,v+1);assert.deepEqual(saved.bank,bankA);
+ assert.equal(await scalar(db,'select count(*)::int v from private.checkout_configuration_audit'),count+1);
  });
  fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({passed,server,limitations:'Synthetic auth claims and minimal compatibility schema; real PostgreSQL functions and two independent connections. No PostgREST, Supabase or live Turnstile.'},null,2));console.log(`PASS ${passed} PostgreSQL checks. Evidence: ${run}`);
 }finally{for(const c of clients)try{await c.end();}catch{}if(started)processLocal('pg_ctl',['-D',dataDir,'-m','fast','-w','stop']);}
