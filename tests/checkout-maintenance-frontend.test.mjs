@@ -5,9 +5,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-// Synthetic DOM harness derived from the pinned PR7 test. No browser or network.
-const commercialRef='12d7c275c4c019fa3070732dc71234d078cf123c';
-const gitFile=f=>execFileSync('git',['show',commercialRef+':'+f],{encoding:'utf8',windowsHide:true,maxBuffer:8*1024*1024});
+// Exercise the merged working-tree checkout, not the previous PR head.
+const gitFile=f=>fs.readFileSync(new URL('../'+f,import.meta.url),'utf8');
 const decode=s=>s.replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
 class Node {
  constructor(tag='div',attrs={}){this.tag=tag;this.attrs=attrs;this.children=[];this.dataset={};this.value=attrs.value||'';this.checked='checked'in attrs;this.disabled=false;this.hidden='hidden'in attrs;this.textContent='';for(const [k,v]of Object.entries(attrs))if(k.startsWith('data-'))this.dataset[k.slice(5)]=v;}
@@ -56,4 +55,10 @@ test('current Turnstile client surfaces maintenance without retrying or reportin
 });
 test('cache version refers to the new maintenance message',()=>{
  assert.match(fs.readFileSync(new URL('../index.html',import.meta.url),'utf8'),/js\/turnstile-ui\.js\?v=session-privacy1/);
+});
+
+test('merged entrypoint preserves commercial checkout, importer fix and maintenance cache',()=>{
+ const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
+ for(const asset of ['js/turnstile-ui.js?v=session-privacy1','supabase-sales.js?v=session-privacy1','js/checkout-ui.js?v=checkout-commercial1','js/checkout-commercial.js?v=session-privacy1','js/checkout-commercial-admin.js?v=launch2']){assert.equal(html.split('src="'+asset+'"').length-1,1,asset);}
+ const scripts=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).scripts;for(const name of ['test:maintenance','test:checkout','test:checkout-postgres','test:checkout-upgrade'])assert.ok(scripts[name]);
 });
