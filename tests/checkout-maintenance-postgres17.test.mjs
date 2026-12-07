@@ -181,6 +181,20 @@ try{
  await check('actual old and new Edge handlers recover existing orders against real PostgreSQL',async()=>{for(const [make,p]of[[oldHandler,firstArgs],[newHandler,modernInput]]){const r=await send(edge(make),p);assert.equal(r.status,200);assert.equal((await r.json()).idempotent_replay,true);}});
  await check('actual new Edge returns maintenance 503 with PostgreSQL rejection, never a false success',async()=>{const s=await snapshot(),r=await send(edge(newHandler),modernArgs());assert.equal(r.status,503);assert.equal((await r.json()).error,'order_checkout_maintenance');assert.deepEqual(await snapshot(),s);});
  await check('all transitions audited and stored state remains closed',async()=>{assert.equal((await state()).closed,true);assert.equal(await scalar('select count(*)::int v from private.checkout_maintenance_audit'),(await state()).version-1);});
+ await check('public availability exposes only boolean to anon and customer, no private table grant',async()=>{
+ const availabilitySql=fs.readFileSync(path.join(root,'supabase/migrations/20261207034016_checkout_public_availability.sql'),'utf8');
+ const transaction=availabilitySql.replace(/commit;\s*$/i,'');
+ await db.query("create table public.qa_migration_history(version text primary key check(version='20261207034016'))");
+ await db.query(transaction);
+ await assert.rejects(db.query("insert into public.qa_migration_history values ('invalid')"));await db.query('rollback');
+ assert.equal(await scalar("select to_regprocedure('public.get_checkout_availability()')::text v"),null);
+ await db.query(transaction);await db.query("insert into public.qa_migration_history values ('20261207034016')");await db.query('commit');
+ assert.equal(await scalar('select count(*)::int v from public.qa_migration_history'),1);
+
+ for(const role of ['anon','authenticated']){await db.query('set role '+role);assert.equal(await scalar('select public.get_checkout_availability() v'),false);await assert.rejects(db.query('select * from private.checkout_maintenance'),/permission denied/);await db.query('reset role');}
+ await reopen();assert.equal(await scalar('select public.get_checkout_availability() v'),true);await close();assert.equal(await scalar('select public.get_checkout_availability() v'),false);
+ await db.query('begin');await db.query('delete from private.checkout_maintenance');assert.equal(await scalar('select public.get_checkout_availability() v'),false);await db.query('rollback');
+ });
  report.commercialRef=commercialRef;report.limitations=['Auth claims and PostgREST adapter simulated; no real Supabase/Turnstile traffic','No production data or externally hosted services','Legacy dependency graph excludes unrelated Stage C and network Cron extensions'];
  fs.writeFileSync(path.join(run,'result.json'),JSON.stringify(report,null,2));console.log('MAINTENANCE PASS '+report.checks.length+' checks; '+report.baseline.length+' predecessor files. '+run);
 }finally{for(const c of connections)try{await c.query('rollback');await c.end();}catch{}if(db)await db.end();if(started)exe('pg_ctl',['-D',dataDir,'-m','fast','-w','stop']);}

@@ -39,6 +39,15 @@ try{
  await call('Runtime.enable');await call('Page.enable');await call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
  await call('Page.navigate',{url:origin+'/'});await until("!!document.querySelector('#commercial-fields [name=mode]')");
  await check('real frontend renders transfer only and enabled public pickup points',async()=>{assert.deepEqual(await evaluate("[...document.querySelector('#payment-method').options].map(o=>o.value)"),['Transferencia']);assert.equal(await evaluate("document.querySelector('[name=pickup_id]').options.length"),2);assert.equal(await evaluate("document.getElementById('section-checkout').textContent.includes('UBICACION_PRIVADA_QA_789')"),false);});
+ await pickup();await check('maintenance notice and reopening preserve cart at desktop and 390px',async()=>{
+ await evaluate('db.closed=true;persist();cubicaCommercial.refreshAvailability()');
+ assert.equal(await evaluate("document.getElementById('checkout-confirm-btn').disabled"),true);
+ await shot('maintenance-desktop',1280);await shot('maintenance-mobile',390);
+ assert.equal(await evaluate('cart.length'),1);
+ await evaluate('db.closed=false;persist();cubicaCommercial.refreshAvailability()');
+ assert.equal(await evaluate("document.getElementById('checkout-confirm-btn').disabled"),false);
+ assert.equal(await evaluate('cart.length'),1);
+ });
  await pickup();await check('desktop and 390px pickup layout without horizontal overflow',async()=>{await shot('pickup-desktop',1280);await shot('pickup-mobile',390);});
  await check('delayed double click creates one simulated order; receipt survives reload',async()=>{await select('#qa-failure','delay');await click('#checkout-confirm-btn');await click('#checkout-confirm-btn');await until("!document.getElementById('commercial-receipt').hidden");assert.equal((await db()).records.length,1);assert.equal(await evaluate("qaCalls.filter(c=>c.name==='create-order SIMULADO').length"),1);assert.equal(await evaluate("document.getElementById('commercial-receipt').textContent.includes('UBICACION_PRIVADA_QA_789')"),false);await evaluate('location.reload()');await until("!!document.getElementById('commercial-receipt')&&!document.getElementById('commercial-receipt').hidden");assert.equal((await db()).records.length,1);assert.equal(await evaluate('cart.length'),0);await shot('receipt-mobile',390);});
  await reset();await uber();await check('desktop and 390px Uber form without horizontal overflow',async()=>{await shot('uber-desktop',1280);await shot('uber-mobile',390);});

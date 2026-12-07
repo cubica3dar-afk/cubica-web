@@ -21,6 +21,7 @@ const isAdmin=()=>window.cubicaAdminMfaAccessAllowed();
 const authorize=r=>{if(!isAdmin()&&((r.owner&&r.owner!==session?.supabaseUserId)||(!r.owner&&!r.token)))fail('Pedido sintético no disponible','42501');};
 const receipt=r=>{const out=clone(r.receipt);if(!out.commercial.release_pickup)out.pickup_instructions=null;if(!isAdmin())out.admin_address=null;return out;};
 function operation(name,p){
+ if(name==='get_checkout_availability')return !db.closed;
  if(name==='get_checkout_options')return options();
  if(name.startsWith('admin_')&&!isAdmin())fail('Administrador AAL2 requerido (simulado)','42501');
  if(name==='admin_checkout_settings')return {settings:{version:db.version,bank:db.bank,contact:db.contact,approved:db.approved,uber_enabled:db.uber_enabled,transfer_instructions:db.transfer_instructions},points:db.points};
@@ -58,7 +59,7 @@ async function simulate(name,p,fn,write){
  const render=()=>document.getElementById('qa-log').textContent=JSON.stringify(log,null,2);render();
  try{if(mode==='delay')await new Promise(r=>setTimeout(r,2500));if(mode==='before')fail('Fallo de red SIMULADO antes de guardar','order_network_error');if(mode==='conflict')fail('Versión obsoleta SIMULADA','40001');const result=fn();persist();if(mode==='lost')fail('Respuesta perdida SIMULADA después de guardar','order_network_error');entry.status='ok';return clone(result);}catch(e){entry.status=e.message;throw e;}finally{render();}
 }
-window.cubicaSupabase={rpc:async(name,p={})=>{try{return {data:await simulate(name,p,()=>operation(name,p),!['get_checkout_options','get_checkout_receipt','reconcile_checkout','admin_checkout_settings','admin_checkout_configuration_history'].includes(name))};}catch(e){return {error:{message:e.message,code:e.code}};}}};
+window.cubicaSupabase={rpc:async(name,p={})=>{try{return {data:await simulate(name,p,()=>operation(name,p),!['get_checkout_availability','get_checkout_options','get_checkout_receipt','reconcile_checkout','admin_checkout_settings','admin_checkout_configuration_history'].includes(name))};}catch(e){return {error:{message:e.message,code:e.code}};}}};
 window.cubicaTurnstile={enabled:()=>true,requireToken:async()=> 'TURNSTILE_FICTICIO_NO_VALIDO',complete(){},handleFailure(){},createOrder:p=>simulate('create-order SIMULADO',p,()=>{
  const old=db.records.find(r=>r.request_id===p.client_order_id);if(old){if(JSON.stringify(old.payload)!==JSON.stringify(p)||old.owner!==(session?.supabaseUserId||null))fail('Mismo intento con otros datos','order_not_available');return clone(old.receipt);}
  if(p.payment!=='Transferencia')fail('Transferencia requerida','order_transfer_required');if(!db.approved)fail('Compra no configurada','order_checkout_not_configured');
@@ -81,3 +82,6 @@ document.addEventListener('DOMContentLoaded',()=>{
  document.getElementById('qa-order').onclick=()=>{const last=db.records.at(-1);if(last)window.cubicaCommercialAdmin.order(last.receipt.order_id,document.getElementById('order-delivery-panel'));else toast('Creá un pedido sintético primero.');};
  document.getElementById('qa-ready').onclick=()=>{if(!isAdmin())return toast('Requiere administrador AAL2 simulado');const last=db.records.at(-1);if(last){last.receipt.order_status='Preparado';persist();toast('Pedido sintético preparado. Volvé a leer su panel.');}};
 });
+
+// Isolated commercial-only harness; integrated UI behavior is tested with both real modules in DOM tests.
+window.cubicaCheckout={...window.cubicaCheckout,confirmAllowed:()=>cart.length>0&&cubicaCheckoutAuthReady===true};
