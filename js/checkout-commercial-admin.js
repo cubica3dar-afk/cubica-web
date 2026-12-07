@@ -9,8 +9,11 @@
   const button=(action,label)=>`<button type="button" class="btn secondary" data-action="${action}">${label}</button>`;
   let revision=0;
   async function settings(){
-    const target=document.getElementById('delivery-admin-content');if(!target||!allowed())return;
+    let target=document.getElementById('delivery-admin-content');if(!target||!allowed())return;
     const generation=++revision;
+    target.innerHTML='<section data-maintenance class="commercial-panel card"></section><div data-commercial-config></div>';
+    maintenanceEditor(target.querySelector('[data-maintenance]'),generation);
+    target=target.querySelector('[data-commercial-config]');
     try{const data=await rpc('admin_checkout_settings');if(generation!==revision||!allowed())return;
       const s=data.settings,b=s.bank||{};
       target.innerHTML=`<h2>Compras: transferencia y entregas</h2><p>Los transportistas permanecen deshabilitados para pedidos nuevos. Su configuración histórica se conserva.</p><form data-bank><h3>Datos bancarios</h3><p>Al aprobar, estos datos se mostrarán a clientes. Verificá su titularidad y exactitud antes de habilitar compras.</p><div class="commercial-grid">${input('cbu','CBU (22 dígitos)',b.cbu)}${input('holder','Titular',b.holder)}${input('bank','Banco',b.bank)}${input('alias','Alias (opcional)',b.alias)}${input('contact','Canal de contacto público',s.contact)}</div><label>Instrucciones de transferencia<textarea name="transfer_instructions" maxlength="1500">${esc(s.transfer_instructions)}</textarea></label><p>Los cambios se auditan y solo se aplican a pedidos nuevos. Los pedidos existentes conservan sus instrucciones originales.</p><label><input type="checkbox" name="approved" ${s.approved?'checked':''}> Datos bancarios revisados y aprobados para publicación</label><label><input type="checkbox" name="uber_enabled" ${s.uber_enabled?'checked':''}> Habilitar solicitudes Uber sujetas a revisión manual (solo después de la QA)</label><button type="submit" class="btn primary">Guardar configuración de compra</button><p role="status" data-status></p></form><h3>Puntos de retiro</h3><div data-points></div><button type="button" class="btn secondary" data-new>Crear punto deshabilitado</button><section data-history class="commercial-panel"><h3>Historial privado de configuración</h3><p>Solo administradores con MFA. Incluye datos bancarios e instrucciones privadas. Consulta sin edición ni eliminación.</p><div class="commercial-grid"><label>Configuración<select data-kind><option value="">Todas</option><option value="settings">Banco, contacto y entregas</option><option value="pickup_point">Puntos de retiro</option></select></label><label>Modificación<select data-history-action><option value="">Todas</option><option value="create">Creación</option><option value="update">Actualización</option></select></label></div><button type="button" class="btn secondary" data-load-history>Consultar historial</button><div data-history-rows></div><div class="commercial-actions"><button type="button" class="btn ghost" data-history-prev disabled>Anterior</button><button type="button" class="btn ghost" data-history-next disabled>Siguiente</button></div><p role="status" data-history-status></p></section>`;
@@ -21,6 +24,23 @@
       target.querySelector('[data-new]').onclick=()=>pointEditor(points,{id:crypto.randomUUID(),version:0});
       historyEditor(target.querySelector('[data-history]'),generation);
     }catch(error){if(allowed()&&generation===revision)target.textContent=error.message||'No se pudo cargar la configuración. No se modificó nada.';}
+  }
+
+  function maintenanceEditor(host,generation){
+    const owner=session?.supabaseUserId;let state=null,busy=false;
+    const current=()=>allowed()&&generation===revision&&owner===session?.supabaseUserId;
+    host.innerHTML='<h2>Disponibilidad comercial</h2><p data-state role="status">Consultando…</p><label>Motivo del cambio<textarea name="maintenance_reason" maxlength="500"></textarea></label><div class="commercial-actions"><button type="button" class="btn primary" data-close disabled>Cerrar compras</button><button type="button" class="btn secondary" data-open disabled>Abrir compras para todo el público</button><button type="button" class="btn ghost" data-read>Actualizar estado</button></div><p data-result role="status"></p><p data-last></p><p>Los cambios quedan auditados. Esta vista muestra el último cambio; no existe una consulta de historial completo habilitada para el panel.</p>';
+    const status=host.querySelector('[data-state]'),result=host.querySelector('[data-result]');
+    const paint=()=>{if(!current())return;status.textContent=state?('Compras '+(state.closed?'cerradas':'abiertas')+' · versión '+state.version):'Estado desconocido. Consultá antes de realizar cambios.';host.querySelector('[data-close]').disabled=busy||!state||state.closed;host.querySelector('[data-open]').disabled=busy||!state||!state.closed;host.querySelector('[data-read]').disabled=busy;host.querySelector('[data-last]').textContent=state?'Último motivo: '+(state.reason||'Sin motivo registrado')+' · Fecha: '+(state.changed_at||'No disponible'):'';};
+    const load=async()=>{const data=await rpc('admin_checkout_maintenance_status');if(!current())return; if(typeof data?.closed!=='boolean'||!Number.isSafeInteger(Number(data.version))||Number(data.version)<1)throw Error('Estado inválido');state=data;};
+    const refresh=async()=>{if(!current()||busy)return;busy=true;paint();try{await load();if(current())result.textContent='Estado actualizado.';}catch{state=null;if(current())result.textContent='No se pudo verificar el estado. No se envió ningún cambio.';}finally{busy=false;paint();}};
+    const change=async closed=>{if(!current()||busy||!state)return;const reason=read(host,'maintenance_reason');if(reason.length<1||reason.length>500){result.textContent='Ingresá un motivo de entre 1 y 500 caracteres.';return;}if(!closed&&!confirm('Abrir compras habilita pedidos para TODO EL PÚBLICO, no solo tu cuenta de prueba. ¿Confirmás la reapertura?'))return;
+      busy=true;const expected=Number(state.version);paint();result.textContent=closed?'Cerrando y esperando las operaciones admitidas…':'Solicitando apertura…';
+      try{await rpc('admin_set_checkout_maintenance',{p_closed:closed,p_expected_version:expected,p_reason:reason,p_confirm_reopen:!closed});if(!current())return;await load();if(current())result.textContent='Operación respondida. Verificá el estado actual mostrado; otra sesión puede haberlo cambiado.';}
+      catch{if(!current())return;state=null;try{await load();if(current())result.textContent='Respuesta no confirmada o conflicto. Estado releído; no se repitió la operación. Revisá antes de actuar.';}catch{if(current())result.textContent='No se pudo confirmar el resultado ni releer el estado. No supongas que las compras están cerradas. Actualizá el estado; no repitas a ciegas.';}}
+      finally{busy=false;paint();}
+    };
+    host.querySelector('[data-close]').onclick=()=>change(true);host.querySelector('[data-open]').onclick=()=>change(false);host.querySelector('[data-read]').onclick=refresh;refresh();
   }
   function historyEditor(host,generation){
     let cursors=[null],page=0,next=null,loading=false;

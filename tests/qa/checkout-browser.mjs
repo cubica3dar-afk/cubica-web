@@ -64,6 +64,14 @@ try{
   await click('[data-history-next]');await until("document.querySelector('[data-history-status]').textContent.includes('Página 2')");assert.equal(await evaluate("document.querySelector('[name=bank]').value"),'UNSAVED SYNTHETIC');
   await select('[data-kind]','pickup_point');await until("document.querySelector('[data-history-status]').textContent.includes('0 modificaciones')");assert.equal(await evaluate("document.querySelector('[name=bank]').value"),'UNSAVED SYNTHETIC');
  });
+ await check('admin maintenance controls at desktop/mobile, explicit reopen and quick close',async()=>{
+ await until("!!document.querySelector('[data-close]')&&!document.querySelector('[data-close]').disabled");
+ await evaluate("document.querySelector('[name=maintenance_reason]').value='QA controlled close'");await click('[data-close]');await until("document.querySelector('[data-state]').textContent.includes('cerradas')");
+ await shot('admin-maintenance-desktop',1280);await shot('admin-maintenance-mobile',390);
+ await evaluate("window.confirm=()=>false");await click('[data-open]');assert.equal((await db()).closed,true);
+ await evaluate("window.confirm=()=>true");await click('[data-open]');await until("document.querySelector('[data-state]').textContent.includes('abiertas')");
+ await click('[data-close]');await until("document.querySelector('[data-state]').textContent.includes('cerradas')");
+ });
  await check('simulated bank changes do not alter stored original receipt; logout clears private history',async()=>{
   const records=await db();assert.ok(records.records[0].receipt.options.bank.bank!=='SYNTHETIC BANK 26');
   await select('#qa-role','guest');assert.equal(await evaluate("document.getElementById('delivery-admin-content').textContent"),'');
