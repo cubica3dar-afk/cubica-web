@@ -16,14 +16,20 @@
   function locked(yes){
     formLocked=yes;
     for(const node of el('checkout-form')?.querySelectorAll('input,select,textarea')||[])node.disabled=yes;
-    if(el('checkout-confirm-btn')){el('checkout-confirm-btn').disabled=yes||availability!==true;el('checkout-confirm-btn').dataset.submitting=yes?'true':'';}
+    if(el('checkout-confirm-btn'))el('checkout-confirm-btn').dataset.submitting=yes?'true':'';
+    updateConfirm();
   }
 
+  function updateConfirm(){
+    let pending=true;try{pending=!!read();}catch{/* unreadable attempt must not be replaced */}
+    const allowed=window.cubicaCheckout?.confirmAllowed?.()??false;
+    if(el('checkout-confirm-btn'))el('checkout-confirm-btn').disabled=!allowed||window.cubicaCheckoutAuthReady!==true||formLocked||busy||pending||availability!==true;
+  }
   const maintenanceText='Las compras están temporalmente cerradas. Conservamos tu carrito y tu intento. Podés consultar pedidos existentes.';
   function showAvailability(){
     const box=el('commercial-availability');
     if(box){box.hidden=availability===true;box.textContent=availability===false?maintenanceText:'No pudimos verificar la disponibilidad de compras. Podés consultar pedidos existentes; volvé a verificar antes de confirmar.';}
-    if(el('checkout-confirm-btn'))el('checkout-confirm-btn').disabled=formLocked||busy||availability!==true;
+    updateConfirm();
     const retry=el('commercial-recovery')?.querySelector('[data-retry]');if(retry)retry.disabled=busy||availability!==true;
   }
   async function refreshAvailability(){
@@ -49,13 +55,13 @@
   async function customerAction(action){
     if(busy||!receipt)return;
     if(!confirm(action==='report_transfer'?'¿Informar que realizaste la transferencia? Cúbica debe verificar la acreditación.':`¿Aceptar la cotización de Uber de ${cash(receipt.commercial.uber_quote)}? Si cambia el precio, deberás aceptarlo nuevamente.`))return;
-    busy=true;const owner=identity(),version=epoch;
+    busy=true;showAvailability();const owner=identity(),version=epoch;
     try{const p=read(),r=await rpc('checkout_customer_action',{p_order_id:receipt.order_id,p_token:p.token,p_action:action,p_expected_version:receipt.commercial.version});if(owner===identity()&&version===epoch)showReceipt(r);}
     catch{if(owner===identity())el('commercial-receipt').querySelector('[data-status]').textContent='No se confirmó la respuesta. Actualizá el estado antes de volver a realizar la acción.';}
     finally{busy=false;showAvailability();}
   }
   function recovery(text){
-    locked(true);const box=el('commercial-recovery');if(!box)return;
+    message('');locked(true);const box=el('commercial-recovery');if(!box)return;
     box.hidden=false;box.innerHTML=`<p role="status">${esc(text)}</p><p>Los datos del intento quedan protegidos. Consultá su resultado antes de iniciar otro pedido.</p><button type="button" class="btn secondary" data-recover>Consultar resultado</button><button type="button" class="btn ghost" data-retry>Reintentar el mismo pedido</button>`;
     box.querySelector('[data-recover]').onclick=recover;box.querySelector('[data-retry]').onclick=submit;showAvailability();
   }
@@ -79,6 +85,7 @@
     try{if(navigator.locks?.request)await navigator.locks.request(marker,send);else send();}catch{}
   }
   async function confirmed(r,p){
+    message('');
     // Persist receipt access BEFORE clearing the cart. Storage failure remains recoverable.
     save({order_id:r.order_id,request_id:p.request_id,token:p.token,cart:p.cart});
     const old=p.cart||[];
@@ -97,7 +104,7 @@
     const owner=identity(),version=epoch;
     try{
       const pending=read();if(pending?.payload){showSection('checkout');await recover();return;}
-      busy=true;const r=await rpc('get_checkout_receipt',{p_order_id:orderId,p_token:null});
+      busy=true;showAvailability();const r=await rpc('get_checkout_receipt',{p_order_id:orderId,p_token:null});
       if(owner!==identity()||version!==epoch)return;
       if(!r)throw Error('Este pedido conserva su seguimiento histórico.');
       save({order_id:r.order_id,token:null});showSection('checkout');showReceipt(r);
@@ -114,7 +121,7 @@
       if(!confirm('¿Confirmás que el intento de invitado guardado en esta pestaña te pertenece?'))return;
       window.cubicaSessionPrivacy.authorizeGuestRecovery();
     }
-    if(busy)return;busy=true;const owner=identity(),version=epoch;
+    if(busy)return;busy=true;showAvailability();const owner=identity(),version=epoch;
     try{const p=read();if(!p)return;const r=await lookup(p);if(owner!==identity()||version!==epoch)return;
       if(r)await confirmed(r,p);else recovery(availability===false?maintenanceText:'Todavía no hay un pedido confirmado para este intento. Podés reintentar conservando exactamente su identidad y datos.');
     }catch{if(owner===identity())recovery('No pudimos consultar el pedido. Conservamos el intento; no lo repitas como una compra nueva.');}
@@ -143,7 +150,7 @@
   }
   async function submit(event){
     event?.preventDefault?.();if(busy)return;
-    busy=true;const owner=identity(),version=epoch;let p,sent=false;
+    busy=true;showAvailability();const owner=identity(),version=epoch;let p,sent=false;
     try{
       if(window.cubicaCheckoutAuthReady!==true)throw Error('Esperá la verificación de la sesión antes de confirmar.');
       p=read();
@@ -161,7 +168,7 @@
       const r=await lookup(p);if(owner!==identity()||version!==epoch)return;if(!r)throw Error('Comprobante todavía no disponible.');await confirmed(r,p);
     }catch(error){
       if(owner!==identity()||version!==epoch)return;
-      window.cubicaTurnstile?.handleFailure(error);
+      message('');window.cubicaTurnstile?.handleFailure(error);
       // Only explicit rejections with no commercial transaction permit editing again.
       const rejected=['order_checkout_not_configured','order_delivery_disabled','order_pickup_unavailable','order_uber_ineligible','order_uber_address_required','order_transfer_required','order_invalid_phone','order_invalid_address','order_invalid_items','order_invalid_customer','invalid_order','invalid_items','invalid_delivery'];
       if(sent&&error.code==='order_checkout_maintenance'){
@@ -238,5 +245,5 @@
   // Poll only while checkout is visible; the database remains authoritative.
   if(window.setInterval)window.setInterval(()=>{if(el('section-checkout')&&!el('section-checkout').hidden&&!el('section-checkout').classList?.contains('hidden')&&document.visibilityState!=='hidden')refreshAvailability();},30000);
   document.addEventListener('DOMContentLoaded',mount);
-  window.cubicaCommercial={submit,recover,openReceipt,customerAction,receiptHtml,buildPayload,loadOptions,refreshAvailability};
+  window.cubicaCommercial={submit,recover,openReceipt,customerAction,receiptHtml,buildPayload,loadOptions,refreshAvailability,updateConfirm};
 })();

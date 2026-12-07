@@ -82,3 +82,6 @@ document.addEventListener('DOMContentLoaded',()=>{
  document.getElementById('qa-order').onclick=()=>{const last=db.records.at(-1);if(last)window.cubicaCommercialAdmin.order(last.receipt.order_id,document.getElementById('order-delivery-panel'));else toast('Creá un pedido sintético primero.');};
  document.getElementById('qa-ready').onclick=()=>{if(!isAdmin())return toast('Requiere administrador AAL2 simulado');const last=db.records.at(-1);if(last){last.receipt.order_status='Preparado';persist();toast('Pedido sintético preparado. Volvé a leer su panel.');}};
 });
+
+// Isolated commercial-only harness; integrated UI behavior is tested with both real modules in DOM tests.
+window.cubicaCheckout={...window.cubicaCheckout,confirmAllowed:()=>cart.length>0&&cubicaCheckoutAuthReady===true};

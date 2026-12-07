@@ -79,7 +79,7 @@ test("empty cart, unavailable product and catalog failure block confirmation dis
 
 test("catalog readiness rechecks confirmation and does not enable an active submit",async()=>{
   const s=setup({href:"https://cubica3d.ar/?view=checkout",catalog:"loading"});s.ctx.window.cubicaOpenCheckoutLink();assert.equal(s.nodes.get("checkout-confirm-btn").disabled,true);
-  s.ctx.window.cubicaCatalogState="ready";s.emit("cubica:catalog-ready");assert.equal(s.nodes.get("checkout-confirm-btn").disabled,false);
+  s.ctx.window.cubicaCatalogState="ready";s.emit("cubica:catalog-ready");assert.equal(s.nodes.get("checkout-confirm-btn").disabled,true);s.emit("cubica:auth-ready");await tick();assert.equal(s.nodes.get("checkout-confirm-btn").disabled,false);
   s.nodes.get("checkout-confirm-btn").dataset.submitting="true";s.nodes.get("checkout-confirm-btn").disabled=true;s.emit("cubica:catalog-ready");assert.equal(s.nodes.get("checkout-confirm-btn").disabled,true);
 });
 

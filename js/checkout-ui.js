@@ -57,6 +57,13 @@
     }
     return {valid:true,message:""};
   }
+  function confirmAllowed(){
+    return window.cubicaCheckoutAuthReady===true&&!blocked()&&validCart().valid&&!(document.querySelector('input[name="delivery-mode"]:checked')?.value==="shipping"&&!window.cubicaDelivery?.hasValidQuote?.());
+  }
+  function updateConfirm(){
+    if(window.cubicaCommercial?.updateConfirm){window.cubicaCommercial.updateConfirm();return;}
+    const button=get("checkout-confirm-btn");if(button)button.disabled=!confirmAllowed()||!!button.dataset.submitting;
+  }
   function renderSummary(){
     const box=get("checkout-summary-items");if(!box)return;
     const state=validCart();
@@ -65,7 +72,7 @@
       return `<article class="checkout-summary-item">${picture?`<img class="checkout-summary-image" src="${escapeHtml(picture)}" alt="" loading="lazy">`:`<span class="checkout-summary-image" aria-hidden="true">◇</span>`}<div class="checkout-summary-item-body"><strong>${escapeHtml(p?.name||"Producto no disponible")}</strong><small>${escapeHtml(item.color||"")}${item.color?" · ":""}${Number(item.qty)} unidad${Number(item.qty)===1?"":"es"}</small></div><strong class="checkout-summary-item-price">${p?money(Number(p.price)*Number(item.qty)):"—"}</strong></article>`;
     }).join("")||'<p class="muted">Todavía no hay productos.</p>';
     const message=get("checkout-summary-message");if(message)message.textContent=state.message;
-    const button=get("checkout-confirm-btn");if(button&&!button.dataset.submitting)button.disabled=!state.valid||(document.querySelector('input[name="delivery-mode"]:checked')?.value==="shipping"&&!window.cubicaDelivery?.hasValidQuote?.());
+    updateConfirm();
     window.cubicaDelivery?.refreshTotal?.();
   }
   async function fillCheckout(){
@@ -132,7 +139,7 @@
       showSection(session?"orders":"cart");
     }finally{restoring=false;}
   };
-  window.cubicaCheckout={saveDraft,restoreDraft,renderSummary,fillCheckout,validCart,clearPersonal};
+  window.cubicaCheckout={saveDraft,restoreDraft,renderSummary,fillCheckout,validCart,clearPersonal,confirmAllowed,updateConfirm};
   const previousRedirect=window.cubicaAuthRedirectUrl;
   window.cubicaAuthRedirectUrl=()=>{
     const url=new URL(previousRedirect?previousRedirect():location.origin+location.pathname);
