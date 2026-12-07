@@ -4,6 +4,7 @@
   const cash=value=>new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS'}).format(Number(value)||0);
   const identity=()=>typeof session==='undefined'?"guest":session?.supabaseUserId||"guest";
   const key=()=>`cubica_commercial_checkout_v1:${identity()}`;
+  let availability=null,availabilitySequence=0,formLocked=false;
   let options=null,busy=false,receipt=null,activeOwner=identity(),epoch=0,deferredDraft=null;
   const rpc=async(name,args={})=>{const result=await window.cubicaSupabase.rpc(name,args);if(result.error)throw result.error;return result.data;};
   const read=()=>{const raw=sessionStorage.getItem(key());if(!raw)return null;const value=JSON.parse(raw);if(value.owner!==identity())throw Error('La compra pertenece a otra sesión.');return value;};
@@ -13,8 +14,23 @@
   const value=(form,name)=>form.querySelector(`[name="${name}"]`)?.value.trim()||'';
   function message(text){if(el('commercial-message'))el('commercial-message').textContent=text;}
   function locked(yes){
+    formLocked=yes;
     for(const node of el('checkout-form')?.querySelectorAll('input,select,textarea')||[])node.disabled=yes;
-    if(el('checkout-confirm-btn')){el('checkout-confirm-btn').disabled=yes;el('checkout-confirm-btn').dataset.submitting=yes?'true':'';}
+    if(el('checkout-confirm-btn')){el('checkout-confirm-btn').disabled=yes||availability!==true;el('checkout-confirm-btn').dataset.submitting=yes?'true':'';}
+  }
+
+  const maintenanceText='Las compras están temporalmente cerradas. Conservamos tu carrito y tu intento. Podés consultar pedidos existentes.';
+  function showAvailability(){
+    const box=el('commercial-availability');
+    if(box){box.hidden=availability===true;box.textContent=availability===false?maintenanceText:'No pudimos verificar la disponibilidad de compras. Podés consultar pedidos existentes; volvé a verificar antes de confirmar.';}
+    if(el('checkout-confirm-btn'))el('checkout-confirm-btn').disabled=formLocked||busy||availability!==true;
+    const retry=el('commercial-recovery')?.querySelector('[data-retry]');if(retry)retry.disabled=busy||availability!==true;
+  }
+  async function refreshAvailability(){
+    const owner=identity(),version=epoch,sequence=++availabilitySequence;
+    let next=null;try{const data=await rpc('get_checkout_availability');if(typeof data==='boolean')next=data;}catch{/* Unknown state blocks new requests, not recovery. */}
+    if(owner!==identity()||version!==epoch||sequence!==availabilitySequence)return false;
+    availability=next;showAvailability();return next===true;
   }
   function receiptHtml(r){
     const c=r.commercial,bank=r.options?.bank||{},cancelled=r.order_status==='Cancelado',pending=Number(c.products_total)-Number(c.products_credited);
@@ -36,12 +52,12 @@
     busy=true;const owner=identity(),version=epoch;
     try{const p=read(),r=await rpc('checkout_customer_action',{p_order_id:receipt.order_id,p_token:p.token,p_action:action,p_expected_version:receipt.commercial.version});if(owner===identity()&&version===epoch)showReceipt(r);}
     catch{if(owner===identity())el('commercial-receipt').querySelector('[data-status]').textContent='No se confirmó la respuesta. Actualizá el estado antes de volver a realizar la acción.';}
-    finally{busy=false;}
+    finally{busy=false;showAvailability();}
   }
   function recovery(text){
     locked(true);const box=el('commercial-recovery');if(!box)return;
     box.hidden=false;box.innerHTML=`<p role="status">${esc(text)}</p><p>Los datos del intento quedan protegidos. Consultá su resultado antes de iniciar otro pedido.</p><button type="button" class="btn secondary" data-recover>Consultar resultado</button><button type="button" class="btn ghost" data-retry>Reintentar el mismo pedido</button>`;
-    box.querySelector('[data-recover]').onclick=recover;box.querySelector('[data-retry]').onclick=submit;
+    box.querySelector('[data-recover]').onclick=recover;box.querySelector('[data-retry]').onclick=submit;showAvailability();
   }
   // At-most-one local attempt, not a payment event or server delivery guarantee.
   async function trackPurchase(r,p){
@@ -86,7 +102,7 @@
       if(!r)throw Error('Este pedido conserva su seguimiento histórico.');
       save({order_id:r.order_id,token:null});showSection('checkout');showReceipt(r);
     }catch(error){if(owner===identity()&&typeof toast==='function')toast(error.message||'No se pudo cargar el comprobante.');}
-    finally{busy=false;}
+    finally{busy=false;showAvailability();}
   }
   async function lookup(p){
     return p.order_id?rpc('get_checkout_receipt',{p_order_id:p.order_id,p_token:p.token}):rpc('reconcile_checkout',{p_request_id:p.request_id,p_token:p.token});
@@ -100,9 +116,9 @@
     }
     if(busy)return;busy=true;const owner=identity(),version=epoch;
     try{const p=read();if(!p)return;const r=await lookup(p);if(owner!==identity()||version!==epoch)return;
-      if(r)await confirmed(r,p);else recovery('Todavía no hay un pedido confirmado para este intento. Podés reintentar conservando exactamente su identidad y datos.');
+      if(r)await confirmed(r,p);else recovery(availability===false?maintenanceText:'Todavía no hay un pedido confirmado para este intento. Podés reintentar conservando exactamente su identidad y datos.');
     }catch{if(owner===identity())recovery('No pudimos consultar el pedido. Conservamos el intento; no lo repitas como una compra nueva.');}
-    finally{busy=false;}
+    finally{busy=false;showAvailability();}
   }
   function buildPayload(){
     window.cubicaValidateCheckout();
@@ -133,6 +149,7 @@
       p=read();
       if(p){const r=await lookup(p);if(owner!==identity()||version!==epoch)return;if(r){await confirmed(r,p);return;}if(!p.payload)throw Error('El pedido requiere revisión; no se reenviará.');}
       else {const payload=buildPayload();p={payload,request_id:payload.delivery.request_id,token:payload.delivery.quote_token,cart:JSON.parse(JSON.stringify(cart))};}
+      if(!await refreshAvailability()){if(owner!==identity()||version!==epoch)return;if(p?.owner)recovery(availability===false?maintenanceText:'No se pudo verificar la disponibilidad. Conservamos el intento.');return;}
       if(!window.cubicaTurnstile?.enabled())throw Error('La verificación de seguridad no está configurada. No se envió el pedido.');
       const turnstile_token=await window.cubicaTurnstile.requireToken();
       if(owner!==identity()||version!==epoch)return;
@@ -147,10 +164,17 @@
       window.cubicaTurnstile?.handleFailure(error);
       // Only explicit rejections with no commercial transaction permit editing again.
       const rejected=['order_checkout_not_configured','order_delivery_disabled','order_pickup_unavailable','order_uber_ineligible','order_uber_address_required','order_transfer_required','order_invalid_phone','order_invalid_address','order_invalid_items','order_invalid_customer','invalid_order','invalid_items','invalid_delivery'];
-      if(sent&&rejected.includes(error.code)){sessionStorage.removeItem(key());locked(false);message('El servidor rechazó el pedido sin registrarlo. Revisá la modalidad y los datos antes de volver a confirmar.');}
+      if(sent&&error.code==='order_checkout_maintenance'){
+        availabilitySequence++;availability=false;showAvailability();
+        // A concurrent request may have confirmed this identity: never delete it.
+        try{const existing=await lookup(p);if(owner!==identity()||version!==epoch)return;if(existing){await confirmed(existing,p);return;}}
+        catch{/* Retain identity for subsequent read-only reconciliation. */}
+        if(owner===identity()&&version===epoch)recovery(maintenanceText+' Esta solicitud fue rechazada por mantenimiento; no se creó un pedido con ella.');
+      }
+      else if(sent&&rejected.includes(error.code)){sessionStorage.removeItem(key());locked(false);message('El servidor rechazó el pedido sin registrarlo. Revisá la modalidad y los datos antes de volver a confirmar.');}
       else if(sent||p?.owner){recovery('El resultado aún no pudo confirmarse. Conservamos tu carrito y el mismo intento para evitar duplicados.');}
       else {locked(false);message(error.message||'No se envió el pedido. Revisá los datos.');}
-    }finally{busy=false;}
+    }finally{busy=false;showAvailability();}
   }
   async function loadOptions(){
     const owner=identity(),version=epoch;
@@ -192,7 +216,8 @@
     const box=document.createElement('div');box.id='commercial-fields';box.className='full-span commercial-panel';form.appendChild(box);
     const status=document.createElement('p');status.id='commercial-message';status.className='full-span';status.setAttribute('role','status');form.appendChild(status);
     for(const id of ['commercial-recovery','commercial-receipt']){const node=document.createElement('section');node.id=id;node.className='card commercial-panel';node.hidden=true;el('section-checkout').appendChild(node);}
-    loadOptions();if(window.cubicaCheckoutAuthReady)recover({automatic:true});
+    const availabilityBox=el('commercial-availability')||document.createElement('p');availabilityBox.id='commercial-availability';availabilityBox.className='full-span commercial-panel';availabilityBox.setAttribute('role','status');if(!el('commercial-availability'))form.appendChild(availabilityBox);showAvailability();
+    refreshAvailability();loadOptions();if(window.cubicaCheckoutAuthReady)recover({automatic:true});
   }
   window.addEventListener('cubica:cart-updated',updateTotal);
   if(window.cubicaDelivery){
@@ -205,9 +230,13 @@
     window.cubicaDelivery.reset=()=>{deferredDraft=null;};
   }
   window.addEventListener('cubica:auth-ready',()=>{
-    const next=identity();if(next!==activeOwner){epoch++;activeOwner=next;receipt=null;options=null;if(deferredDraft?.owner!==next)deferredDraft=null;el('commercial-receipt')&&(el('commercial-receipt').hidden=true);el('commercial-recovery')&&(el('commercial-recovery').hidden=true);el('checkout-layout')&&(el('checkout-layout').hidden=false);locked(false);el('commercial-fields')&&(el('commercial-fields').innerHTML='');}
-    loadOptions();if(el('commercial-receipt'))recover({automatic:true});
+    const next=identity();if(next!==activeOwner){epoch++;availabilitySequence++;availability=null;activeOwner=next;receipt=null;options=null;if(deferredDraft?.owner!==next)deferredDraft=null;el('commercial-receipt')&&(el('commercial-receipt').hidden=true);el('commercial-recovery')&&(el('commercial-recovery').hidden=true);el('checkout-layout')&&(el('checkout-layout').hidden=false);locked(false);el('commercial-fields')&&(el('commercial-fields').innerHTML='');}
+    refreshAvailability();loadOptions();if(el('commercial-receipt'))recover({automatic:true});
   });
+  window.addEventListener('focus',refreshAvailability);
+  window.addEventListener('pageshow',refreshAvailability);
+  // Poll only while checkout is visible; the database remains authoritative.
+  if(window.setInterval)window.setInterval(()=>{if(el('section-checkout')&&!el('section-checkout').hidden&&!el('section-checkout').classList?.contains('hidden')&&document.visibilityState!=='hidden')refreshAvailability();},30000);
   document.addEventListener('DOMContentLoaded',mount);
-  window.cubicaCommercial={submit,recover,openReceipt,customerAction,receiptHtml,buildPayload,loadOptions};
+  window.cubicaCommercial={submit,recover,openReceipt,customerAction,receiptHtml,buildPayload,loadOptions,refreshAvailability};
 })();
