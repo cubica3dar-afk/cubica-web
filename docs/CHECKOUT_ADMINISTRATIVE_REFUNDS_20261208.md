@@ -1,105 +1,129 @@
-# Reintegros administrativos — revisión local, 2026-12-08
+# Reintegros administrativos — corrección del Draft PR #14
+Fecha: 2026-12-09. Rama: fix/checkout-administrative-refunds.
+Base revisada: dff34980df6d34b91a159249dae9c65701a5fbb5.
+Reemplaza el diagnóstico y las fórmulas del commit 5f30af01e4475fa0e297fdd03d3da386aea0cb62.
+Estado: preparado para nueva revisión independiente; NO autorizado para instalación.
 
-Rama: fix/checkout-administrative-refunds. Base main: dff34980df6d34b91a159249dae9c65701a5fbb5. Preparado como Draft PR para revisión; bloqueado para integrar por los hallazgos al final. No se operó sobre pedidos ni bancos reales.
+## Alcance
+Registro administrativo de hechos financieros; nunca operaciones bancarias. Solo pedidos de tienda con contrato order_commercial. Los presupuestos conservan su API y reglas anteriores; los pedidos históricos sin contrato no se importan ni reinterpretan. No cambia inventario, insumos, estado del pedido, correos, configuración, disponibilidad, Uber ni ningún pedido real.
 
-## Alcance y diseño
+La migración 20261208013610_checkout_administrative_refunds.sql sigue sin instalar. Por eso se corrige ese archivo del Draft, sin modificar ninguna migración instalada. No hay backfill: las acreditaciones históricas quedan intactas en sus columnas y auditoría.
 
-Registro administrativo de hechos, nunca ejecución bancaria. Limitado a pedidos de tienda con contrato private.order_commercial. Pedidos históricos sin contrato y presupuestos requieren conciliación específica: no se importan ni reinterpretan sus pagos. Los controles anteriores de presupuesto se preservan.
+## Resolución de los hallazgos
+1. Una única función privada checkout_financial_summary calcula los saldos para comprobante, administrador y validaciones. Se eliminó la asignación incremental que quedaba incompleta al compensar. El caso obligatorio ahora exige R=700, asignado=700 y pendiente=300.
+2. admin_checkout_order_action rechaza credit_products y credit_uber para tienda, aunque aún no exista un movimiento nuevo. Conserva presupuesto y demás acciones. Un trigger adicional impide cambiar las acreditaciones históricas de tienda, incluso desde una ejecución anterior que haya conservado el cuerpo viejo de la función. No basta ocultar botones.
+3. Referencia estructurada: banco, identificador estable de cuenta receptora, fecha bancaria e identificador de operación. Servidor normaliza Unicode NFC, mayúsculas y secuencias de espacios usando pg_catalog.pg_c_utf8, sin depender de la configuración regional. Conserva puntuación y caracteres significativos. Rechaza claves desconocidas y fechas inválidas. Unicidad global por dirección received/refunded y referencia canónica; otro banco/cuenta constituye otro espacio de identificadores.
+4. El navegador conserva únicamente UUID de intento bajo una clave con UUID de cuenta/pedido, sin importe, motivo, referencia ni token. Al recargar o cambiar sesión no reconstruye ni reenvía un payload financiero privado. Una lectura ausente devuelve unknown, no confirma fracaso.
+5. La resolución explícita admin_resolve_checkout_financial_attempt comparte bloqueo transaccional por UUID con el registro. Espera si la escritura ya está en curso; devuelve recorded si confirmó. Si no, registra una resolución inmutable voided que impide que una solicitud demorada termine después. No borra ni revierte movimientos. No reintenta automáticamente.
+6. Ambos historiales identifican movimientos compensados y reemplazos. La compensación se describe como corrección contable, no como transferencia real. La proyección del cliente excluye banco/referencia, motivo, actor, fecha administrativa y versión de movimientos.
+7. KNOWN BLOCKER y KNOWN GAP se reemplazaron por aserciones de resolución. Ninguna prueba aprobada admite aquellos resultados defectuosos.
 
-Nueva tabla privada checkout_financial_movements con RLS, sin permisos directos para roles API y trigger que rechaza UPDATE/DELETE. Cada movimiento conserva identidad UUID, importe, motivo, referencia bancaria, fecha del hecho, fecha de registro, administrador y versión. Referencias y motivos internos no aparecen en la proyección del cliente.
+## Fórmulas definitivas
+Todos los importes son registros administrativos en moneda ARS; no consultas a una entidad bancaria.
 
-Tipos: received (transferencia ya verificada), authorized (importe adicional reconocido a devolver, no pagado), refunded (reintegro efectivamente realizado), compensation (anula el efecto contable de un registro erróneo, sin borrarlo). No se modifican estados, inventario, insumos, pedidos entregados, colas ni correos.
+Variables:
+- H = acreditación histórica de productos. U = acreditación histórica de traslado. No se incrementan ni reducen por movimientos nuevos.
+- T = precio original de productos. Q = cotización vigente de traslado o cero.
+- I = suma de recepciones nuevas no compensadas.
+- F = suma de reintegros realizados no compensados.
+- A = suma de devoluciones adicionales reconocidas sobre el precio de productos, no compensadas. No es una transferencia. A <= T.
+- Los movimientos compensation no se suman como dinero: dejan sin efecto exactamente un registro anterior. No se compensan compensaciones.
 
-Las acreditaciones previas permanecen en sus importes y auditoría original. Nuevas recepciones incrementan el agregado acreditado de productos hasta el total; el exceso queda registrado aparte. Una compensación de recepción revierte su asignación y conserva los registros originales. Los reintegros no disminuyen el historial bruto de pagos.
+Cálculo común:
+- Fondos recibidos R = H + U + I.
+- Fondos reintegrados F.
+- Fondos netos retenidos N = R - F.
+- Excedentes O = MAX(R - T - Q, 0).
+- Obligación reconocida D = R si Cancelado; en otro estado D = A + O.
+- Devolución pendiente B = MAX(D - F, 0).
+- Precio exigible P = 0 si Cancelado; en otro estado P = T - A.
+- Traslado exigible L = 0 si Cancelado; en otro estado L = Q.
+- Fondos libres de obligación de devolución V = MAX(N - B, 0).
+- Asignación al precio AP = MIN(P, MAX(V - MIN(U,L), 0)).
+- Asignación al traslado AL = MIN(L, MAX(V - AP, 0)).
+- Saldo comercial pendiente S = (P - AP) + (L - AL).
 
-Resumen:
-- Recibido = acreditación histórica vigente + recepciones nuevas no asignadas al precio + acreditaciones de traslado existentes.
-- Reintegrado = reintegros registrados, descontando únicamente registros compensados por error.
-- Retenido = recibido menos reintegrado.
-- Excedente = recibido por encima del total de productos y cotización de traslado registrada.
-- Cancelado: pendiente de devolución = recibido menos reintegrado. Sin descuento automático de materiales.
-- Otros estados, incluido Entregado: pendiente = devoluciones justificadas reconocidas + excedente - reintegrado, nunca negativo ni superior a fondos.
-El excedente se suma a una decisión adicional sobre productos. Reconocer una devolución no implica pagarla. La cancelación mantiene una política conservadora de devolución de todos los fondos recibidos; no se modelan retenciones discrecionales.
+La reserva MIN(U,L) conserva el destino de acreditaciones históricas de traslado: no se reasignan como pago de productos. Los nuevos fondos cubren el precio remanente y luego el traslado cotizado. Cotización, aprobación y consentimiento Uber siguen siendo controles independientes.
 
-## Seguridad e idempotencia
+Un reintegro exige importe positivo, <= N y <= B. Tener fondos disponibles N no equivale a reconocer que todo N deba devolverse. En una cancelación se reconoce devolver todo lo recibido, sin descuentos automáticos por materiales.
 
-RPC admin_record_checkout_financial_movement exige administrador efectivo y JWT AAL2, motivo, fecha válida, importe decimal positivo y confirmación explícita. La confirmación es evidencia administrativa declarada: no puede probar por sí misma una transferencia bancaria.
+Después de cualquier movimiento, también compensación, la transacción rechaza N<0, A+O>R, A>T y, salvo Cancelado, F>D. Una compensación de reintegro erróneo puede restablecer B: corrige un error de registro, NO recupera dinero ya transferido. Una compensación de autorización que dejara reintegros sin obligación suficiente se rechaza.
 
-Bloquea primero orders y luego order_commercial, igual que el circuito existente. Comparte su versión comercial para serializar pagos, reintegros y otras acciones. Un UUID repetido solo recupera el resultado si el contenido es idéntico; distinto contenido se rechaza. Una referencia completa de banco/fecha/operación no puede repetirse dentro de received o refunded, incluso con otro UUID/pedido. Requiere referencias realmente únicas; no impide que alguien registre dos veces el mismo hecho usando referencias diferentes ni detecta automáticamente pagos históricos carentes de referencia.
+Compatibilidad:
+- Las columnas originales products_credited/uber_credited quedan como historia bancaria inmutable para tienda.
+- El JSON del comprobante proyecta products_credited = AP+A para pedidos no cancelados (0 si cancelados), y uber_credited = AL. Son cobertura contractual, no bruto bancario. La UI nueva lo rotula expresamente y muestra R/F/N/AP/S/O/D/B.
+- Las acciones antiguas que validan importes obtienen las mismas proyecciones desde checkout_financial_summary. Presupuestos usan sus valores anteriores.
+- El reporte de transferencia del cliente consulta la cobertura derivada.
+- Entregar un pedido de tienda con contrato y S>0 se rechaza también en un trigger, sin sustituir los controles de ciclo de vida. Un reintegro de un pedido ya Entregado conserva ese estado.
+- Despachar Uber sigue requiriendo aprobación, preparación, cotización aceptada y cobertura de ambos componentes. No se habilita Uber.
 
-La UI retiene la identidad y el contenido del intento en memoria ante respuesta perdida. Relee sin repetir escrituras, permite reintento explícito idéntico y resolución explícita de intento ausente. Doble clic bloqueado. Conflictos nunca fuerzan versión ni reintentan automáticamente. Al cerrar sesión/cambiar identidad se borra la memoria sensible; tras cerrar/recargar el navegador se debe conciliar el historial/referencia antes de registrar de nuevo. No se guardan referencias privadas en almacenamiento persistente del navegador.
+Ejemplos verificados:
+| Caso | R | F | A | AP | S | B |
+|---|---:|---:|---:|---:|---:|---:|
+| T=1000; H=500; recibir500; recibir200; compensar500 | 700 | 0 | 0 | 700 | 300 | 0 |
+| T=1000; recibir1200; reintegrar100; recibir100; reconocer200 | 1300 | 100 | 200 | 800 | 0 | 400 |
+| Caso anterior, reintegrar400 | 1300 | 500 | 200 | 800 | 0 | 0 |
+| Cancelado con recepción400 y reintegro150 | 400 | 150 | 0 | 0 | 0 | 250 |
 
-Compensaciones: completas, vinculadas a un movimiento nuevo, una sola vez; no permiten compensar otra compensación. Se comprueban nuevamente fondos, obligaciones y reintegros después de aplicarlas. Corregir un reintegro solo es válido si el registro original era erróneo; NO representa recuperar dinero enviado. Los errores en pagos anteriores a este circuito quedan fuera del panel nuevo y requieren una conciliación expresamente diseñada. Para reemplazar un registro compensado, usar una referencia completa con sufijo explícito de corrección y conservar el vínculo/documentación: la referencia original sigue reservada para prevenir duplicados.
+Reconocer/reintegrar una devolución justificada de un pedido entregado reduce el importe exigible: no genera automáticamente una nueva deuda del comprador.
 
-## Cliente y privacidad
+## Referencias y reemplazos
+Cada raíz bancaria es única entre pedidos. Una corrección de importe requiere:
+1. Compensar el registro erróneo con motivo y confirmación.
+2. Seleccionar el predecesor compensado en el formulario de reemplazo.
+3. Mantener exactamente su referencia canónica original y dirección bancaria.
+4. Registrar el importe corregido con una identidad nueva y vínculo replaces.
 
-get_checkout_receipt conserva su identidad de función y autorización; se agrega un resumen financiero seguro. reconcile_checkout utiliza ese mismo contrato. La ubicación privada no se entrega al cliente tras Cancelado, aunque se hubiera liberado previamente; el administrador conserva el historial interno. Esto no puede borrar información ya vista o copiada. No se exponen referencias bancarias, actor, motivo interno ni timestamps administrativos innecesarios. Fechas e importes de movimientos sí se presentan al titular autorizado. El secreto del comprobante de invitado mantiene su protección existente.
+Solo se permite un sucesor de cada predecesor; se admiten cadenas auditables si también fue compensado el reemplazo anterior. Otro pedido, otro tipo, referencia distinta o predecesor vigente se rechazan. El original y su referencia nunca se borran. NO usar sufijos arbitrarios.
 
-## Pruebas ejecutadas
+Limitaciones: los nombres alternativos de un mismo banco/cuenta no se deducen automáticamente; se debe usar siempre el mismo identificador estable. No se garantiza detectar un operador que declare referencias deliberadamente diferentes ni duplicados de pagos históricos sin referencia estructurada. No se incorpora conciliación bancaria automática.
 
-- pnpm run test:checkout: 147 aprobadas y comprobación adicional MFA. Incluye ocho regresiones DOM/RPC sintéticos del editor, respuestas ambiguas, doble clic, cierre de sesión, privacidad y compatibilidad de presupuestos.
-- node tests/checkout-refunds-postgres17.test.mjs: 49 comprobaciones aprobadas (35 existentes + 14 nuevas). PostgreSQL 17.12 real, conexiones independientes y bloqueo observado. Migración/rollback, pagos posteriores a cancelación, excedentes, parciales sucesivos, total, entregados, validaciones, compensaciones, privacidad, permisos, replay idéntico, conflicto y reversión ante fallo de auditoría.
-- node tests/checkout-refunds-upgrade.test.mjs: 14 aprobadas sobre esquema histórico reconstruido; datos anteriores intactos, RLS y rollback del instalador. Auth/Storage/Vault/Cron representados por dobles; HTTP rechazado. No es una restauración integral Supabase.
-- Chrome headless aislado: 14 comprobaciones aprobadas; formulario y cancelación sin escritura en 1280 y 390 px, sin overflow ni solicitudes externas. Capturas outputs/checkout-browser-WGBB8V, inspección móvil realizada.
-- Sintaxis JavaScript y git diff --check aprobados.
+## Idempotencia y sesiones
+- Payload idéntico + UUID idéntico devuelve el movimiento ya registrado, incluso si la versión esperada quedó obsoleta. Otro contenido con ese UUID se rechaza.
+- Escrituras usan bloqueo por UUID, luego pedido y contrato, en ese orden. Movimientos distintos sobre la misma versión compiten: solo uno confirma.
+- Web Locks coordina pestañas del mismo perfil; el servidor sigue siendo la autoridad. Sin Web Locks o sin almacenamiento local operativo el formulario no inicia nuevas operaciones.
+- El marker UUID se escribe antes de la RPC. El payload privado se mantiene solo en memoria y se limpia ante cambio/cierre de sesión.
+- Al volver al navegador se consulta admin_checkout_financial_attempt. unknown conserva el marker. Solo recorded o voided permiten retirarlo.
+- Resolver requiere AAL2 y confirmación explícita; no es una mera lectura, ni un reintegro, ni una cancelación del pedido. Su resultado perdido se concilia con la misma identidad.
+- Un cierre/recarga no origina otra identidad automáticamente. Si el usuario borra el almacenamiento o usa otro dispositivo, debe revisar movimientos y referencias; no se promete recuperar un UUID local borrado.
+- El cliente solo ve movimientos a través de la autorización original de get_checkout_receipt/reconcile_checkout. Una UUID administrativa no otorga acceso.
 
-Estas son pruebas locales. Auth, PostgREST, Turnstile y banca no se validaron en vivo con la nueva implementación. No se enviaron correos. No se repitió la auditoría general de Etapa C.
+## Seguridad y atomicidad
+RLS en ambas tablas nuevas; sin acceso directo para public/anon/authenticated/service_role. Funciones privadas sin EXECUTE de esos roles; RPC administrativas exigen auth.uid, administrador efectivo y JWT AAL2 antes de consultar o escribir. search_path cerrado. Movimientos y resoluciones append-only mediante triggers. El propietario de la base conserva facultades de administración; no se promete inmutabilidad frente a DBA.
 
-## Normativa y faltante separado
+Historial, versión, movimiento y auditoría se confirman o revierten juntos. Un fallo al insertar auditoría deshace el movimiento. Ninguna RPC financiera modifica inventario, estado, configuración o colas de correo. La ubicación privada se oculta al cliente después de cancelar; no puede retirar información ya vista o copiada.
 
-Consulta oficial el 2026-12-08:
-- Ley 24.240, art.34: diez días corridos desde entrega o celebración, lo último que ocurra; información clara, gastos de devolución del proveedor. https://www.argentina.gob.ar/normativa/nacional/ley-24240-638/actualizacion
-- Código Civil y Comercial, arts.1110–1116: revocación, información y excepciones específicas para bienes conforme a especificaciones del consumidor o claramente personalizados. Imprimir en 3D o fabricar después de comprar no prueba por sí solo personalización. https://www.argentina.gob.ar/normativa/nacional/235975/texto
-- Disposición 954/2025, arts.1 y 5: acceso destacado desde primer ingreso, sin registro previo, y código de solicitud por el mismo medio dentro de 24 horas. Sustituye la resolución 424/2020; no basar el diseño solo en esa norma anterior. https://www.argentina.gob.ar/normativa/nacional/norma-417152/texto
-- Disposición 3/2026: admite pasos razonables exclusivamente para verificación de identidad y seguridad. No habilita imponer registro previo general. https://www.argentina.gob.ar/normativa/nacional/norma-423007/texto
+## Evidencia local
+- pnpm run test:checkout: 153 aprobadas + comprobación MFA.
+- node tests/checkout-refunds-postgres17.test.mjs: 70 comprobaciones sobre PostgreSQL17.12 real, con conexiones independientes y bloqueos observados. Incluye ambas reproducciones corregidas, coexistencia antigua/nueva, asignación, reemplazos, compensaciones y referencias concurrentes, demoras, resolución antes/después del registro y rollback.
+- node tests/checkout-refunds-upgrade.test.mjs: 17 comprobaciones sobre esquema histórico reconstruido. Comprueba RLS/MFA reales del SQL instalado, acreditación/reconciliación como authenticated AAL2, denegación AAL1/cliente/anon y conservación de pedido histórico. Simula conflicto en registro de historial: revierte funciones y tablas; prueba commit conjunto posterior.
+- node --test tests/session-privacy.test.mjs tests/checkout-maintenance-frontend.test.mjs: 22 aprobadas. Cuatro pruebas antiguas fallaban también sobre main por no simular disponibilidad ni coordinación de confirmación y por cachés obsoletas. Se actualizaron solo esos dobles/expectativas; no la lógica productiva de mantenimiento.
+- Chrome headless local, perfil nuevo, sin conexiones externas: 14 comprobaciones; formulario financiero y cancelación en 1280 y 390 px, sin desbordamiento, errores JS ni escritura simulada al cancelar.
+- Sintaxis JS y git diff --check.
 
-No se encontró implementación del botón/formulario de arrepentimiento en los archivos versionados del frontend. Este panel financiero NO cumple por sí solo esa obligación ni recibe solicitudes públicas. Faltante a resolver antes de la apertura, con alcance y autorización independientes: acceso público claro, recepción identificable, acuse/código, canal de seguimiento y verificación razonable, información sobre derecho y condiciones. Debe revisarse la aplicación concreta de excepciones y garantías por defectos: una excepción al arrepentimiento no equivale a excluir todo reclamo. No se implementó un rechazo automático por producto 3D, por personalización ni un descuento por insumos consumidos. Recomendable validar textos y política con asesoría legal antes de publicar; no se emite certificación de cumplimiento integral.
+Logs locales no versionados: outputs/refunds-final-frontend.log, refunds-fixed-sql.log, refunds-fixed-upgrade.log, refunds-final-privacy.log, refunds-maintenance-baseline.log y refunds-final-browser.log. Capturas locales: outputs/checkout-browser-qRE5GD. Son datos sintéticos.
 
-## Instalación futura y contingencia (NO ejecutadas)
+Estas pruebas NO son checks de GitHub. Concurrencia PostgreSQL es real; Auth SDK, PostgREST, Turnstile y RPC del navegador son dobles. El esquema completo reconstruido usa las funciones/políticas históricas con claims ficticios; no certifica una sesión Supabase productiva ni una devolución bancaria. No se ejecutó banca ni correo.
 
-Migración incremental: 20261208013610_checkout_administrative_refunds.sql, creada con CLI oficial. No contiene BEGIN/COMMIT internos: el instalador debe ejecutar exclusivamente este archivo y su entrada de historial en UNA transacción, con comprobaciones previas y rollback transaccional si falla antes de confirmar. No usar db push general. No modifica migraciones históricas.
+## Instalación transaccional futura — requiere autorización independiente
+1. Revisión independiente del SHA final, main e historial. Verificar ausencia total de instalación previa de este Draft. Si aparece algún objeto o versión ya instalado, detenerse: NO adaptar datos ni reaplicar a ciegas.
+2. Compras cerradas versión4 y Uber deshabilitado; respaldar, verificar recuperación esencial, replicar ambos discos y comparar SHA256. Pausar también las operaciones financieras administrativas durante la ventana.
+3. Un solo instalador, conexión y transacción. Configurar fallo inmediato y tiempos máximos de bloqueo; tomar bloqueo de instalación y de escritura sobre orders y order_commercial, en ese orden. Revalidar MFA, PostgreSQL17 UTF8 con pg_catalog.pg_c_utf8 disponible, contratos/definiciones esperadas y versión anterior del historial.
+4. Dentro del MISMO BEGIN: ejecutar exclusivamente el archivo SQL revisado; registrar version=20261208013610, name=checkout_administrative_refunds y su contenido exacto en supabase_migrations.schema_migrations; verificar objetos/permisos y que importes históricos no cambiaron; COMMIT único. El archivo NO contiene BEGIN/COMMIT internos. No db push general, repair, seeds ni otras migraciones.
+5. No asumir cantidad histórica: comparar con el valor anterior verificado; si aún son51, resultado esperado52. NOTIFY pgrst se entrega al commit.
+6. Backend primero. La API antigua queda bloqueada para nuevas acreditaciones de tienda durante la transición; consultas y presupuesto permanecen. Publicar frontend con ambas referencias refunds2, luego recarga administrativa obligatoria. No registrar nuevos hechos desde pestañas anteriores.
+7. Verificaciones posteriores autorizadas de solo lectura: definición/ACL, RLS, triggers, MFA, saldos históricos, disponibilidad, Uber, configuración y recursos publicados. Una prueba financiera productiva separada requiere autorización y un hecho bancario real, nunca inventado.
 
-Antes: revisión independiente, respaldo actualizado/verificado/replicado, comprobar referencias, esquema, compras cerradas y Uber deshabilitado. Instalar backend antes del frontend; después verificar permisos y proyecciones mediante lecturas. Publicar frontend con ambos módulos cache refunds1 y pedir recarga administrativa. Los clientes antiguos conservan lectura/autorización; no muestran resumen financiero nuevo y podrían conservar controles de acreditación antiguos, por lo que no operar con pestañas administrativas antiguas durante la transición.
+Contingencia:
+- Fallo antes de COMMIT: revertir esa transacción completa; la prueba local demuestra que fallo en la fila de historial también revierte funciones/tablas. No ejecutar partes sueltas.
+- Resultado ambiguo al confirmar: reconectar y leer catálogo/historial/definiciones para determinar si TODO confirmó. No repetir automáticamente.
+- Fallo después de COMMIT: mantener compras cerradas y suspender registros financieros; preservar movimientos y auditoría. Preparar reparación incremental autorizada.
+- NO borrar movimientos, restaurar datos ni hacer rollback automático. Revertir solo frontend no restaura el circuito de acreditación anterior y puede ocultar información de reintegros.
+- No necesita Edge Function, trabajador de correo ni cambios de Storage.
 
-No requiere Edge ni cambios de correo. No reabrir compras para validar. No restaurar datos ni revertir automáticamente una migración ya confirmada; ante resultado ambiguo leer primero catálogo/historial. Una reversión del frontend ocultaría funciones financieras, pero no revierte movimientos ni constituye conciliación. La migración y cualquier prueba productiva requieren autorización independiente.
+## Diferencias de archivos respecto de 5f30af01
+index.html; js/checkout-commercial.js; js/checkout-commercial-admin.js; supabase/migrations/20261208013610_checkout_administrative_refunds.sql; tests/checkout-commercial.test.mjs; tests/checkout-maintenance-frontend.test.mjs; tests/checkout-refunds-postgres17.test.mjs; tests/checkout-refunds-upgrade.test.mjs; tests/qa/checkout-browser.mjs; este informe.
 
-## Archivos
-index.html; js/checkout-commercial.js; js/checkout-commercial-admin.js; supabase/migrations/20261208013610_checkout_administrative_refunds.sql; tests/checkout-commercial.test.mjs; tests/checkout-refunds-postgres17.test.mjs; tests/checkout-refunds-upgrade.test.mjs; tests/qa/checkout-browser.mjs; este informe.
+La propuesta separada de arrepentimiento ya incluida en el PR no cambia ni se implementa: docs/PROPOSAL_PUBLIC_WITHDRAWAL_20261208.md. Su faltante normativo sigue pendiente de autorización independiente. No se reabrió la auditoría legal ni se amplió el alcance.
 
-## Revisión previa a publicación — 2026-12-08: BLOQUEADO PARA INTEGRAR
-
-La autorización actual es preparar/publicar un Draft para revisión. No se cambiaron reglas financieras en esta ronda. Se incorporaron cuatro comprobaciones aisladas: dos verifican garantías y dos reproducen defectos/limitaciones. El resultado 53 comprobaciones NO significa ausencia de defectos.
-
-### Fórmulas exactas de esta implementación
-P=products_credited vigente; U=uber_credited; T=products_total; Q=coalesce(uber_quote,0).
-Por cada recepción no compensada, monto M y asignación al precio L; E=SUM(M-L).
-R (recibido)=P+U+E. F (reintegrado)=SUM(refunded no compensados). A (reconocido)=SUM(authorized no compensados).
-N (neto retenido/fondos registrados disponibles para devolver)=R-F.
-O (excedente)=MAX(R-T-Q,0).
-Obligación bruta D=R si Cancelado; en otros estados D=A+O.
-Pendiente B=MAX(D-F,0). Registrar un reintegro exige importe <=N e importe <=B. Tener fondos no significa que todo su importe sea una obligación reconocida, excepto la política conservadora de cancelación.
-Los importes se basan en registros administrativos, no en una consulta bancaria. No deben denominarse fondos bancarios verificados automáticamente.
-
-### Resultados de los doce puntos
-1. La combinación habitual no duplica asignaciones: acreditación anterior 500 + recepción nueva 700 da R=1200, P=1000, E=200. No hay identificación retrospectiva de referencias en créditos antiguos; registrar otra vez el mismo hecho con la API nueva puede duplicarlo por error humano.
-2. BLOQUEANTE reproducido: crédito anterior 500; recepción nueva 500 (asignada al precio); recepción posterior 200 (excedente); compensar la recepción de 500. Quedan R=700 y P=500, con T=1000: la vista/contrato comercial calcula 500 pendientes aunque los fondos registrados restantes son 700 (diferencia correcta: 300). No se reasignan los fondos remanentes. El resumen financiero es común al cliente/administrador, pero otros controles siguen utilizando P. Corregir antes de integrar mediante una fuente única de asignación comercial, conservando movimientos e historial y compatibilizando emisores anteriores. No corregido en esta ronda.
-3. La RPC nueva rechaza reintegros superiores a fondos registrados o a obligación pendiente, con bloqueo transaccional. Esto no certifica que la evidencia bancaria administrativa sea verdadera.
-4. N y B están separados en el resumen y en la validación. La UI muestra fondos recibidos, retenidos, reintegrados y pendiente; no asumir que retenido equivale a importe exigible al cliente.
-5. Compensaciones rechazan fondos negativos, autorización superior a fondos y reintegros incompatibles. Compensar un reintegro erróneo incrementa el pendiente por definición: requiere comprobar que fue un error de registro, no intentar recuperar una transferencia real. El defecto de reasignación del punto 2 permanece.
-6. La respuesta perdida en la misma sesión conserva UUID/payload y se concilia por lectura. Recarga/cierre pierde el UUID en memoria; referencia única evita el duplicado exacto aun con UUID nuevo. Sin referencia histórica o con referencias distintas no hay garantía absoluta. Operaciones antiguas no tienen estas referencias. Antes de una nueva captura después de reiniciar: consultar historial y banco.
-7. La unicidad cruza pedidos por tipo recibido/reintegrado y lower(btrim(reference)). Se reprodujo rechazo entre pedidos con diferencias de mayúsculas/espacios externos. Brecha reproducida: dos espacios interiores frente a uno se aceptan como referencias diferentes. Proponer formato estructurado banco+fecha+identificador y normalización definida por servidor, sin eliminar signos significativos a ciegas. Revisar junto al punto 2 antes de integrar.
-8. RLS habilitada; sin permisos directos de tabla para anon/authenticated/service_role. Funciones privadas sin EXECUTE de roles API; historia append-only por trigger. Owner/DBA conserva facultades administrativas de base; no se promete inmutabilidad frente al dueño de la base.
-9. RPC nueva comprueba administrador efectivo y JWT AAL2 antes incluso del replay. Cliente recibe solo proyección financiera segura. No se validó la RPC nueva con Auth/PostgREST productivos.
-10. APIs anteriores permanecen disponibles. Pagos originales y presupuesto conservan contrato; por ello también persisten valores brutos que no son necesariamente saldo neto tras reintegros. Revisar conjuntamente asignación y validaciones comerciales antes de declarar compatible para integrar. No se habilita Uber.
-11. Migración sin BEGIN/COMMIT internos. Debe instalarse junto a su fila de historial dentro de una transacción única, conexión única, fallo inmediato y preflight. La prueba local confirma reversión de esquema y datos; el instalador productivo concreto todavía no fue ejecutado ni se simula haber registrado una migración real.
-12. Backend primero con compras cerradas, luego frontend y recarga administrativa obligatoria. JavaScript anterior no muestra el resumen nuevo ni sus controles; podría usar acreditaciones antiguas. No operar financieramente desde pestañas anteriores durante transición. Detener instalación hasta resolver bloqueantes, sin ocultarlos bajo una recomendación operativa.
-
-### Evidencia nueva y anterior
-- Reejecutado pnpm run test:checkout: 147 + comprobación MFA aprobadas. outputs/refunds-pr-frontend.log.
-- Reejecutado PostgreSQL17: 53 comprobaciones, incluidas DOS reproducciones de problemas conocidos (no equivalen a pruebas de corrección aprobadas). outputs/refunds-pr-review.log; outputs/pg17-qa/checkout-cDJVVT/result.json.
-- Se conserva evidencia anterior de 14 comprobaciones del esquema histórico y 14 de Chrome aislado, sin cambios en sus componentes funcionales durante esta ronda.
-- Main remoto sin avance: dff34980df6d34b91a159249dae9c65701a5fbb5.
-
-### Corrección recomendada antes de pedir merge
-Resolver asignación entre pagos históricos/nuevos y compensaciones con un único saldo comercial derivado; ampliar pruebas a recepción excedente seguida de compensación, pagos y devoluciones intercalados, API administrativa antigua y nueva, recarga y duplicación de referencias normalizadas. Definir si la idempotencia tras cierre debe persistir una identidad no sensible o apoyarse en una referencia canónica consultable. No cambiar ni reinterpretar pagos reales para adaptar el código.
-La reversión de una instalación fallida antes del COMMIT es transaccional; después de COMMIT no realizar rollback automático ni borrar movimientos. Leer catálogo/historial para saber si se aplicó, preservar evidencia y preparar reparación autorizada. Revertir solo frontend no revierte contabilidad.
+Referencia técnica de normalización Unicode: https://www.postgresql.org/docs/17/collation.html (pg_c_utf8, mapeo simple Unicode y estabilidad dentro de la versión mayor).
