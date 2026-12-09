@@ -103,4 +103,3 @@ Los importes se basan en registros administrativos, no en una consulta bancaria.
 ### Corrección recomendada antes de pedir merge
 Resolver asignación entre pagos históricos/nuevos y compensaciones con un único saldo comercial derivado; ampliar pruebas a recepción excedente seguida de compensación, pagos y devoluciones intercalados, API administrativa antigua y nueva, recarga y duplicación de referencias normalizadas. Definir si la idempotencia tras cierre debe persistir una identidad no sensible o apoyarse en una referencia canónica consultable. No cambiar ni reinterpretar pagos reales para adaptar el código.
 La reversión de una instalación fallida antes del COMMIT es transaccional; después de COMMIT no realizar rollback automático ni borrar movimientos. Leer catálogo/historial para saber si se aplicó, preservar evidencia y preparar reparación autorizada. Revertir solo frontend no revierte contabilidad.
-
