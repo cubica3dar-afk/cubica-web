@@ -11,8 +11,8 @@ const extra=String.raw`
  const freshRefund=async(status='Cancelado')=>{await auth(db);const p=request();p[7].quote_token=randomBytes(32).toString('hex');const r=await create(db,p);await auth(db,adminId,true);await db.query('alter table public.orders disable trigger financial_delivery_guard');try{await db.query('update public.orders set status=$2 where id=$1',[r.order_id,status]);}finally{await db.query('alter table public.orders enable trigger financial_delivery_guard');}return {...r,token:p[7].quote_token,requestId:p[0]};};
  const bankRef=(id=randomUUID(),bank='QA BANK',account='QA ACCOUNT')=>({bank,account,date:'2026-12-01',transaction:id});
  const legacyCredit=async(x,amount,uber=0)=>{await db.query('alter table private.order_commercial disable trigger financial_legacy_credits_guard');try{await db.query('update private.order_commercial set products_credited=$2,uber_credited=$3 where order_id=$1',[x.order_id,amount,uber]);}finally{await db.query('alter table private.order_commercial enable trigger financial_legacy_credits_guard');}}; // Synthetic historical fixture only.
- const params=async(r,kind,amount,over={})=>({p_order_id:r.order_id,p_expected_version:(await receipt(db,r.order_id,r.token)).commercial.version,p_request_id:randomUUID(),p_kind:kind,p_amount:amount,p_reason:'Synthetic evidence only',p_bank_reference:['received','refunded'].includes(kind)?bankRef():null,p_occurred_at:'2026-12-01T12:00:00.000Z',p_confirmed:true,p_reverses:null,p_replaces:null,...over});
- const movement=(c,p)=>scalar(c,'select public.admin_record_checkout_financial_movement($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) v',Object.values(p));
+ const params=async(r,kind,amount,over={})=>({p_order_id:r.order_id,p_expected_version:(await receipt(db,r.order_id,r.token)).commercial.version,p_request_id:randomUUID(),p_kind:kind,p_amount:amount,p_reason:'Synthetic evidence only',p_bank_reference:['received','refunded'].includes(kind)?bankRef():null,p_occurred_at:'2026-12-01T12:00:00.000Z',p_confirmed:true,p_reverses:null,p_replaces:null,p_atomic:false,...over});
+ const movement=(c,p)=>scalar(c,'select public.admin_record_checkout_financial_movement($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) v',Object.values(p));
  const runMovement=async(r,kind,amount,over={})=>movement(db,await params(r,kind,amount,over));
  const r=await freshRefund();
  await test('unpaid cancellation cannot refund; reported transfer is not money',async()=>{assert.equal((await receipt(db,r.order_id)).financial.refund_due,0);await assert.rejects(runMovement(r,'refunded',1),/supera/);});
@@ -171,6 +171,75 @@ const extra=String.raw`
   const a=bankRef('operación-'+randomUUID(),'bánco ñ','cuénta');
   const b={...a,bank:'BÁNCO Ñ',account:'CUE\u0301NTA',transaction:a.transaction.toUpperCase()};
   assert.equal(await scalar(db,'select private.canonical_bank_reference($1)=private.canonical_bank_reference($2) v',[a,b]),true);
+ });
+
+
+
+ await test('reproduction: separate compensation of 1200 after real refund200 is rejected atomically',async()=>{
+  const x=await freshRefund('Confirmado'),p=await params(x,'received',1200);await movement(db,p);await runMovement(x,'refunded',200);
+  const before=await receipt(db,x.order_id);
+  await assert.rejects(runMovement(x,'compensation',1200,{p_reverses:p.p_request_id}),/incompatible/);
+  assert.deepEqual(await receipt(db,x.order_id),before);
+ });
+
+
+
+ const atomicFixture=async()=>{const x=await freshRefund('Confirmado'),p=await params(x,'received',1200);await movement(db,p);await runMovement(x,'refunded',200);return {x,p};};
+ const correction=async(x,p,amount,over={})=>params(x,'received',amount,{p_bank_reference:p.p_bank_reference,p_replaces:p.p_request_id,p_atomic:true,...over});
+ await test('atomic reception correction after real refund:1300 received,200 refunded,1100 retained,1000 allocated,0 due,100 owed',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300),before=await receipt(db,x.order_id),z=await movement(db,q);
+  for(const [k,v]of Object.entries({received:1300,refunded:200,retained:1100,assigned_price:1000,commercial_due:0,refund_due:100}))assert.equal(z.financial[k],v,k);
+  assert.equal(z.commercial.version,before.commercial.version+1);assert.equal(z.order_status,before.order_status);
+  assert.equal(z.financial.movements.length,before.financial.movements.length+2);
+  assert.deepEqual(z.financial.movements.find(m=>m.id===q.p_request_id).bank_reference,privateRef(p.p_bank_reference));
+  assert.equal(z.financial.movements.find(m=>m.kind==='refunded').effective,true);
+ });
+ function privateRef(r){return Object.fromEntries(Object.entries(r).map(([k,v])=>[k,v.toUpperCase()]));}
+ await test('atomic correction preserves recognized obligations and rejects invalid final state with complete rollback',async()=>{
+  const {x,p}=await atomicFixture();await runMovement(x,'authorized',100);const before=await receipt(db,x.order_id);
+  await assert.rejects(movement(db,await correction(x,p,100)),/incompatible/);assert.deepEqual(await receipt(db,x.order_id),before);
+  const z=await movement(db,await correction(x,p,1300));assert.equal(z.financial.authorized,100);assert.equal(z.financial.refund_due,200);assert.equal(z.financial.commercial_due,0);
+ });
+ await test('atomic correction lost response replays whole pair once; changed payload or mode cannot reuse UUID',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300),a=await movement(db,q),b=await movement(db,q);assert.deepEqual(b,a);
+  await assert.rejects(movement(db,{...q,p_amount:1400}),e=>e.code==='22023');await assert.rejects(movement(db,{...q,p_atomic:false}),e=>e.code==='22023');
+  assert.equal((await attempt(db,x,q.p_request_id)).status,'recorded');assert.equal((await resolveAttempt(db,x,q.p_request_id)).status,'recorded');
+ });
+ await test('atomic correction cannot change original reference or cross orders; resolved identity cannot write',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300),before=await receipt(db,x.order_id);
+  await assert.rejects(movement(db,{...q,p_bank_reference:bankRef()}),/referencia original/);
+  const other=await freshRefund();await assert.rejects(movement(db,{...q,p_order_id:other.order_id,p_expected_version:1}),/registro vigente/);
+  await resolveAttempt(db,x,q.p_request_id);await assert.rejects(movement(db,q),e=>e.code==='22023');assert.deepEqual(await receipt(db,x.order_id),before);
+ });
+ await test('failure auditing second movement rolls back compensation/replacement/version and first audit',async()=>{
+  const {x,p}=await atomicFixture(),before=await receipt(db,x.order_id),count=await scalar(db,'select count(*)::int v from private.checkout_audit');
+  await db.query("create function private.qa_atomic_fail() returns trigger language plpgsql as $$begin if new.action='financial_received' then raise exception 'QA_ATOMIC_AUDIT';end if;return new;end$$;create trigger qa_atomic_failure before insert on private.checkout_audit for each row execute function private.qa_atomic_fail()");
+  try{await assert.rejects(movement(db,await correction(x,p,1300)),/QA_ATOMIC_AUDIT/);assert.deepEqual(await receipt(db,x.order_id),before);assert.equal(await scalar(db,'select count(*)::int v from private.checkout_audit'),count);}
+  finally{await db.query('drop trigger qa_atomic_failure on private.checkout_audit;drop function private.qa_atomic_fail()');}
+ });
+ await test('independent concurrent replacements serialize; stale competitor cannot compensate twice',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300),a=await connect(),b=await connect();await auth(a,adminId,true);await auth(b,adminId,true);
+  await a.query('begin');await movement(a,q);const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');
+  const waiting=movement(b,{...q,p_request_id:randomUUID(),p_amount:1400}).then(()=>({}),e=>({code:e.code}));await observe(pa,pb);await a.query('commit');assert.equal((await waiting).code,'40001');assert.equal((await receipt(db,x.order_id)).financial.received,1300);
+ });
+ await test('atomic correction denied to AAL1/customers/anonymous before any mutation',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300);
+  for(const [uid,admin,aal] of [[adminId,true,'aal1'],[user,false,'aal2'],['',false,'aal1']]){await auth(db,uid,admin,aal);await assert.rejects(movement(db,q),e=>e.code==='42501');}
+  await auth(db,adminId,true);assert.equal((await receipt(db,x.order_id)).financial.received,1200);
+ });
+
+
+
+ await test('atomic refund correction validates final obligation and preserves actual order/stock',async()=>{
+  const {x,p}=await atomicFixture(),r=await receipt(db,x.order_id),refund=r.financial.movements.find(m=>m.kind==='refunded'),stock=await scalar(db,"select stock v from public.products where id='cheap'");
+  const q=await params(x,'refunded',100,{p_atomic:true,p_replaces:refund.id,p_bank_reference:refund.bank_reference});
+  const z=await movement(db,q);assert.equal(z.financial.received,1200);assert.equal(z.financial.refunded,100);assert.equal(z.financial.refund_due,100);assert.equal(z.order_status,r.order_status);assert.equal(await scalar(db,"select stock v from public.products where id='cheap'"),stock);
+ });
+ await test('concurrent identical atomic retry waits and returns one pair and one version increment',async()=>{
+  const {x,p}=await atomicFixture(),q=await correction(x,p,1300),a=await connect(),b=await connect();await auth(a,adminId,true);await auth(b,adminId,true);
+  await a.query('begin');const first=await movement(a,q);const pa=await scalar(a,'select pg_backend_pid() v'),pb=await scalar(b,'select pg_backend_pid() v');
+  const waiting=movement(b,q);await observe(pa,pb);await a.query('commit');const replay=await waiting;
+  assert.deepEqual(replay,first);assert.equal(replay.financial.movements.length,4);assert.equal(replay.commercial.version,q.p_expected_version+1);
  });
 
 

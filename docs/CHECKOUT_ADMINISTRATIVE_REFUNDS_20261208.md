@@ -127,3 +127,44 @@ index.html; js/checkout-commercial.js; js/checkout-commercial-admin.js; supabase
 La propuesta separada de arrepentimiento ya incluida en el PR no cambia ni se implementa: docs/PROPOSAL_PUBLIC_WITHDRAWAL_20261208.md. Su faltante normativo sigue pendiente de autorización independiente. No se reabrió la auditoría legal ni se amplió el alcance.
 
 Referencia técnica de normalización Unicode: https://www.postgresql.org/docs/17/collation.html (pg_c_utf8, mapeo simple Unicode y estabilidad dentro de la versión mayor).
+
+
+## Corrección atómica adicional — 2026-12-10
+Esta sección actualiza el procedimiento de reemplazo y la evidencia anterior. No cambia las fórmulas financieras.
+Revisión de origen: d552712a4222dd44f4940d276088cfb4836664b7.
+
+Reproducción real PostgreSQL: pedido1000, recepción1200, reintegro200. Compensar por separado1200 se rechaza porque dejaría fondos negativos. La prueba conserva ese rechazo y exige que no quede ningún cambio. Log: outputs/refund-atomic-reproduction.log.
+
+Solución acotada: parámetro opcional p_atomic boolean DEFAULT false al final de admin_record_checkout_financial_movement. Los once argumentos anteriores siguen funcionando. No hay una segunda fórmula ni un nuevo circuito bancario.
+- Para corregir un importe vigente, elegir el registro bancario original en el selector del panel e ingresar el importe correcto con evidencia/motivo y confirmación. Se rellena su referencia original.
+- El conjunto usa el UUID persistente habitual, bloqueo por UUID/pedido/contrato y versión esperada. La compensación tiene un UUID interno; el reemplazo conserva el UUID del intento. Replay exige también el mismo modo atómico.
+- Solo admite received/refunded, mismo pedido, mismo tipo, referencia canónica exacta y original vigente sin compensación ni sucesor. No cambia referencias ni corrige pagos históricos sin movimiento.
+- Inserta compensación y reemplazo, valida los saldos finales con checkout_financial_summary e incrementa una sola vez la versión. Audita ambos movimientos; la primera auditoría enlaza UUID del conjunto, original y compensación.
+- El estado intermedio no se confirma ni es visible a otras transacciones. Cualquier fallo de validación, referencia, versión o auditoría revierte ambas inserciones y su auditoría.
+- Para un predecesor que ya fue compensado válidamente se conserva el reemplazo anterior no atómico.
+- No se compensa un reintegro real para permitir la corrección de una recepción; no se modifica inventario ni estado del pedido.
+- Consulta/resolución de resultados inciertos funciona con el UUID del reemplazo. Una resolución voided bloquea el conjunto tardío. Una respuesta perdida no genera otro UUID.
+
+Resultado obligatorio comprobado:
+R=1300; F=200; N=1100; AP=1000; S=0; B=100.
+La compensación independiente sigue prohibida en el estado inválido. También se rechaza una corrección atómica cuyo saldo FINAL sea inválido: atomicidad no autoriza inventar importes.
+
+### Referencia bancaria equivocada: fuera de la corrección de importe
+El panel NO permite cambiar la referencia de un reemplazo. No usar sufijos, no registrar el hecho como una nueva recepción sin vínculo ni compensar reintegros reales.
+Procedimiento seguro pendiente de autorización específica:
+1. Conciliar el comprobante bancario y localizar el movimiento y su cadena; documentar el error privadamente.
+2. Comprobar la referencia correcta contra todas las raíces bancarias existentes, incluso compensadas. Si ya existe, investigar el posible duplicado; no liberar la referencia ni forzar la escritura.
+3. Diseñar una corrección específica, atómica y AAL2 que vincule explícitamente referencia errónea/correcta y conserve reservada la antigua. Debe adquirir los mismos bloqueos, reclamar la nueva referencia con unicidad global y registrar evidencia inmutable.
+4. Hasta aprobar ese mecanismo, dejar el caso pendiente de conciliación administrativa; no intentar resolverlo con el formulario de corrección de importe ni editar/borrar historia.
+Ese mecanismo distinto NO se implementó en esta tarea.
+
+### Evidencia actual
+- 80 comprobaciones PostgreSQL17.12: reproducción, resolución obligatoria, obligaciones reconocidas, resultado inválido, referencias equivocadas/otro pedido, MFA, fallo al auditar el segundo movimiento, reemplazos concurrentes y replay atómico concurrente. Incluye todas las regresiones anteriores.
+- 154 pruebas checkout + MFA. Nueva regresión del handler: selección del original, confirmación cancelada sin RPC, payload atómico y reintento idéntico ante respuesta perdida.
+- 17 de esquema histórico/instalación e historial transaccionales; 22 de privacidad/mantenimiento.
+- 14 Chrome aislado: formularios escritorio/390px y cancelación sin RPC. No constituye una prueba del par SQL desde navegador con PostgREST real.
+- Logs: outputs/refund-atomic-sql.log, refund-atomic-frontend.log, refund-atomic-upgrade.log, refund-atomic-privacy.log, refund-atomic-browser.log.
+Auth/PostgREST/Turnstile siguen simulados; PostgreSQL/concurrencia sí son reales. No se efectuaron operaciones bancarias ni productivas.
+
+Instalación: mismo archivo de migración aún no instalado, misma transacción única con su historial, mismo respaldo y preflight; actualizar permisos a la firma de doce argumentos y refrescar PostgREST al commit. Backend antes de frontend. Cache administrativa refunds-atomic1; módulo del cliente conserva refunds2 porque no cambió. No aplicar este Draft sobre una instalación previa experimental: detenerse y preparar actualización incremental específica.
+Se mantienen íntegros el procedimiento de contingencia y las restricciones anteriores.

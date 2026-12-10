@@ -41,7 +41,7 @@ create table private.checkout_financial_movements (
  bank_reference jsonb, replaces uuid unique references private.checkout_financial_movements(id),
  reverses uuid unique references private.checkout_financial_movements(id),
  actor uuid not null, recorded_at timestamptz not null default clock_timestamp(),
- occurred_at timestamptz not null, version integer not null,
+ occurred_at timestamptz not null, version integer not null, atomic_replacement boolean not null default false,
  check((kind='compensation')=(reverses is not null)),
  check((kind in ('received','refunded'))=(bank_reference is not null)),
  check(replaces is null or kind in ('received','refunded'))
@@ -223,10 +223,10 @@ end $$;
 create function public.admin_record_checkout_financial_movement(
  p_order_id uuid,p_expected_version integer,p_request_id uuid,p_kind text,p_amount numeric,
  p_reason text,p_bank_reference jsonb,p_occurred_at timestamptz,p_confirmed boolean,
- p_reverses uuid default null,p_replaces uuid default null) returns jsonb
+ p_reverses uuid default null,p_replaces uuid default null,p_atomic boolean default false) returns jsonb
  language plpgsql security definer set search_path='' as $$
 declare o public.orders;c private.order_commercial;prior private.checkout_financial_movements;
- original private.checkout_financial_movements;f jsonb;reason text:=btrim(p_reason);ref jsonb;
+ original private.checkout_financial_movements;correction_id uuid;f jsonb;reason text:=btrim(p_reason);ref jsonb;
 begin
  perform private.financial_admin();
  if p_request_id is null or p_kind is null or p_kind not in ('received','authorized','refunded','compensation') or p_confirmed is distinct from true
@@ -234,6 +234,7 @@ begin
  or reason is null or length(reason) not between 3 and 1000
  or p_occurred_at is null or not isfinite(p_occurred_at) or p_occurred_at>clock_timestamp()+interval '5 minutes' or p_occurred_at<'2000-01-01'::timestamptz
  or (p_kind='compensation') is distinct from (p_reverses is not null)
+ or p_atomic is null or (p_atomic and (p_replaces is null or p_kind not in ('received','refunded')))
  or (p_replaces is not null and p_kind not in ('received','refunded')) then raise exception 'Movimiento financiero inválido';end if;
  if p_kind in ('received','refunded') then
   ref:=private.canonical_bank_reference(p_bank_reference);
@@ -252,13 +253,13 @@ begin
  if found then
   if prior.order_id<>p_order_id or prior.kind<>p_kind or prior.amount<>p_amount or prior.reason<>reason
    or prior.bank_reference is distinct from ref or prior.occurred_at<>p_occurred_at
-   or prior.reverses is distinct from p_reverses or prior.replaces is distinct from p_replaces
+   or prior.reverses is distinct from p_reverses or prior.replaces is distinct from p_replaces or prior.atomic_replacement is distinct from p_atomic
    then raise exception 'Identidad reutilizada con otros datos' using errcode='22023';end if;
   return public.get_checkout_receipt(p_order_id);
  end if;
  if p_expected_version is distinct from c.version then raise exception 'Pedido modificado; releé antes de actuar' using errcode='40001';end if;
  f:=private.checkout_financial_summary(p_order_id,false);
- if p_kind='refunded' and (p_amount>(f->>'retained')::numeric or p_amount>(f->>'refund_due')::numeric) then
+ if p_kind='refunded' and not p_atomic and (p_amount>(f->>'retained')::numeric or p_amount>(f->>'refund_due')::numeric) then
   raise exception 'Reintegro supera fondos o devolución pendiente';
  elsif p_kind='authorized' and (p_amount+(f->>'authorized')::numeric>c.products_total
   or p_amount+(f->>'authorized')::numeric+(f->>'overpayment')::numeric>(f->>'received')::numeric) then
@@ -269,6 +270,20 @@ begin
    or exists(select 1 from private.checkout_financial_movements where reverses=p_reverses)
    then raise exception 'Compensación inválida o ya registrada';end if;
  end if;
+
+ if p_atomic then
+  select * into original from private.checkout_financial_movements where id=p_replaces and order_id=p_order_id;
+  if not found or original.kind<>p_kind or original.bank_reference is distinct from ref
+   or exists(select 1 from private.checkout_financial_movements where reverses=p_replaces or replaces=p_replaces)
+   then raise exception 'Corrección atómica requiere un registro vigente y su referencia original';end if;
+  -- No intermediate balance is observable/committed. Validate the FINAL pair below.
+  correction_id:=gen_random_uuid();
+  insert into private.checkout_financial_movements(id,order_id,kind,amount,reason,reverses,actor,occurred_at,version)
+  values(correction_id,p_order_id,'compensation',original.amount,reason,p_replaces,auth.uid(),p_occurred_at,c.version+1);
+  insert into private.checkout_audit(order_id,actor,action,details)
+  values(p_order_id,auth.uid(),'financial_atomic_compensation',
+   jsonb_build_object('request_id',p_request_id,'movement_id',correction_id,'original_id',p_replaces));
+ end if;
  if p_replaces is not null then
   select * into original from private.checkout_financial_movements where id=p_replaces and order_id=p_order_id;
   if not found or original.kind<>p_kind or original.bank_reference is distinct from ref
@@ -276,8 +291,8 @@ begin
    or exists(select 1 from private.checkout_financial_movements where replaces=p_replaces)
    then raise exception 'Reemplazo requiere mismo hecho bancario y predecesor compensado';end if;
  end if;
- insert into private.checkout_financial_movements(id,order_id,kind,amount,reason,bank_reference,reverses,replaces,actor,occurred_at,version)
- values(p_request_id,p_order_id,p_kind,p_amount,reason,ref,p_reverses,p_replaces,auth.uid(),p_occurred_at,c.version+1);
+ insert into private.checkout_financial_movements(id,order_id,kind,amount,reason,bank_reference,reverses,replaces,actor,occurred_at,version,atomic_replacement)
+ values(p_request_id,p_order_id,p_kind,p_amount,reason,ref,p_reverses,p_replaces,auth.uid(),p_occurred_at,c.version+1,p_atomic);
  f:=private.checkout_financial_summary(p_order_id,false);
  if (f->>'retained')::numeric<0 or (f->>'authorized')::numeric+(f->>'overpayment')::numeric>(f->>'received')::numeric
  or (o.status<>'Cancelado' and (f->>'refunded')::numeric>(f->>'obligation')::numeric) then
@@ -306,10 +321,10 @@ create trigger financial_delivery_guard before update of status on public.orders
 revoke all on function private.guard_financial_delivery() from public,anon,authenticated,service_role;
 revoke all on function public.admin_checkout_financial_attempt(uuid,uuid),
  public.admin_resolve_checkout_financial_attempt(uuid,uuid,boolean),
- public.admin_record_checkout_financial_movement(uuid,integer,uuid,text,numeric,text,jsonb,timestamptz,boolean,uuid,uuid)
+ public.admin_record_checkout_financial_movement(uuid,integer,uuid,text,numeric,text,jsonb,timestamptz,boolean,uuid,uuid,boolean)
  from public,anon,authenticated,service_role;
 grant execute on function public.admin_checkout_financial_attempt(uuid,uuid),
  public.admin_resolve_checkout_financial_attempt(uuid,uuid,boolean),
- public.admin_record_checkout_financial_movement(uuid,integer,uuid,text,numeric,text,jsonb,timestamptz,boolean,uuid,uuid)
+ public.admin_record_checkout_financial_movement(uuid,integer,uuid,text,numeric,text,jsonb,timestamptz,boolean,uuid,uuid,boolean)
  to authenticated;
 notify pgrst,'reload schema';
