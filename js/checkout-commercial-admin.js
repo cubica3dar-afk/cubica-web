@@ -87,7 +87,7 @@
     try{const r=await rpc('get_checkout_receipt',{p_order_id:orderId,p_token:null});if(!current())return;
       if(!r){await legacyOrder?.(orderId,target);if(!current())return;const orderRecord=typeof orders!=='undefined'?orders.find(o=>o.id===orderId):null;if(orderRecord?.origin==='budget')budgetEditor(target,orderId,0);return;}
       const c=r.commercial,closed=r.order_status==='Cancelado',delivered=r.order_status==='Entregado',cfg=await rpc('admin_checkout_settings');if(!current())return;
-      target.innerHTML=`<section class="commercial-panel">${window.cubicaCommercial.receiptHtml(r)}${r.admin_address?`<h4>Destino privado a verificar manualmente</h4><p>${Object.entries(r.admin_address).map(([k,v])=>`${esc(k)}: ${esc(v)}`).join('<br>')}</p>`:''}<p>Versión comercial: ${c.version}. Los pagos no modifican el estado de producción.</p><div data-controls>${closed?'<p>Pedido cerrado. No se admiten nuevas operaciones comerciales.</p>':`<div class="commercial-grid">${input('amount','Importe de esta operación ($)','','number')}${input('agreement','Acuerdo / evidencia de conformidad')}</div><div class="commercial-actions">${button('credit_products','Acreditar transferencia de productos')}${c.pickup_id&&!delivered?button('release_pickup','Comunicar ubicación privada al comprador'):''}</div>${r.delivery_mode==='uber'&&!delivered?`<label><input type="checkbox" name="caba_verified"> Verifiqué manualmente que el destino está dentro de CABA</label><label><input type="checkbox" name="compatible"> Verifiqué que el producto cumple las condiciones vigentes del servicio</label><div class="commercial-actions">${button('approve_uber','Aprobar solicitud Uber')}${button('reject_uber','Rechazar solicitud Uber')}${button('quote_uber','Registrar cotización (pedido preparado)')}${button('record_uber_acceptance','Registrar conformidad del cliente')}${button('credit_uber','Acreditar transferencia del traslado')}${button('dispatch_uber','Confirmar solicitud del traslado')}</div><label>Punto alternativo habilitado<select name="pickup_id"><option value="">Seleccionar</option>${(cfg.points||[]).filter(p=>p.enabled).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>${button('switch_pickup','Coordinar retiro en este mismo pedido')}`:''}`}</div><p role="status" data-status></p><button type="button" class="btn ghost" data-reload>Volver a leer estado</button></section>`;
+      target.innerHTML=`<section class="commercial-panel">${window.cubicaCommercial.receiptHtml(r)}${r.admin_address?`<h4>Destino privado a verificar manualmente</h4><p>${Object.entries(r.admin_address).map(([k,v])=>`${esc(k)}: ${esc(v)}`).join('<br>')}</p>`:''}<p>Versión comercial: ${c.version}. Los pagos no modifican el estado de producción.</p><div data-controls>${closed?'<p>Pedido cancelado. Solo se admite la conciliación financiera documentada.</p>':`<div class="commercial-grid">${input('amount','Importe de esta operación ($)','','number')}${input('agreement','Acuerdo / evidencia de conformidad')}</div><div class="commercial-actions">${r.financial&&r.origin==='store'?'':button('credit_products','Acreditar transferencia de productos')}${c.pickup_id&&!delivered?button('release_pickup','Comunicar ubicación privada al comprador'):''}</div>${r.delivery_mode==='uber'&&!delivered?`<label><input type="checkbox" name="caba_verified"> Verifiqué manualmente que el destino está dentro de CABA</label><label><input type="checkbox" name="compatible"> Verifiqué que el producto cumple las condiciones vigentes del servicio</label><div class="commercial-actions">${button('approve_uber','Aprobar solicitud Uber')}${button('reject_uber','Rechazar solicitud Uber')}${button('quote_uber','Registrar cotización (pedido preparado)')}${button('record_uber_acceptance','Registrar conformidad del cliente')}${r.financial?'':button('credit_uber','Acreditar transferencia del traslado')}${button('dispatch_uber','Confirmar solicitud del traslado')}</div><label>Punto alternativo habilitado<select name="pickup_id"><option value="">Seleccionar</option>${(cfg.points||[]).filter(p=>p.enabled).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>${button('switch_pickup','Coordinar retiro en este mismo pedido')}`:''}`}</div><p role="status" data-status></p><button type="button" class="btn ghost" data-reload>Volver a leer estado</button></section>`;
       const panel=target.firstElementChild;panel.querySelector('[data-reload]').onclick=()=>order(orderId,target);
       for(const b of panel.querySelectorAll('[data-action]'))b.onclick=()=>{
         if(!current())return;
@@ -95,14 +95,103 @@
         if(!confirm(`${b.textContent}. ¿Confirmás esta operación?${action==='release_pickup'?' La ubicación privada quedará disponible para el titular del comprobante.':''}${action==='dispatch_uber'?' Registrá esta acción al solicitar el traslado manualmente; el sitio no contrata Uber.':''}`))return;
         mutate(panel,()=>rpc('admin_checkout_order_action',{p_order_id:orderId,p_expected_version:c.version,p_action:action,p_data:{amount:read(panel,'amount')||null,agreement:read(panel,'agreement'),pickup_id:read(panel,'pickup_id')||null,caba_verified:check(panel,'caba_verified'),compatible:check(panel,'compatible')}}),()=>order(orderId,target));
       };
+      if(r.financial&&r.origin==='store')financialEditor(target,r,current,()=>order(orderId,target));
       if(r.origin==='budget'&&!closed&&!delivered)budgetEditor(target,orderId,c.version,c);
     }catch(error){if(current())target.textContent=error.message||'No se pudo leer el estado comercial. No se modificó el pedido.';}
   }
+  // Persist only UUID markers. Private payloads stay in memory and are cleared on session boundaries.
+  const financialPending=new Map(),financialDisposers=new Set();let financialOwner=null;
+  window.addEventListener('cubica:auth-ready',()=>{for(const dispose of financialDisposers)dispose();if(!allowed()||financialOwner!==session?.supabaseUserId){financialPending.clear();financialOwner=null;}});
+  function financialEditor(target,r,externalCurrent,refresh){
+    if(!externalCurrent()||!allowed())return;
+    const owner=session?.supabaseUserId,generation=revision,id=r.order_id;
+    const current=()=>externalCurrent()&&allowed()&&session?.supabaseUserId===owner&&revision===generation;
+    if(financialOwner!==owner){financialPending.clear();financialOwner=owner;}
+    const key='cubica_financial_attempt_v2:'+owner+':'+id;
+    const marker=()=>{const v=localStorage.getItem(key);if(v&&!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v))throw Error('Identidad local inválida');return v;};
+    const form=document.createElement('form');form.className='commercial-panel card';
+    const movements=r.financial.movements||[],reversed=new Set(movements.filter(m=>m.reverses).map(m=>m.reverses));
+    const refText=m=>m.bank_reference?['bank','account','date','transaction'].map(k=>m.bank_reference[k]).join(' · '):'No corresponde';
+    const option=m=>'<option value="'+esc(m.id)+'">'+esc(m.kind)+' · '+esc(m.amount)+' · '+esc(m.occurred_at)+'</option>';
+    form.innerHTML='<h3>Conciliación y reintegros</h3><p>Solo registra hechos: no envía dinero ni cambia el pedido o el stock. No vuelvas a registrar pagos históricos ya acreditados.</p><label>Operación<select name="financial_kind"><option value="refunded">Registrar reintegro bancario realizado</option><option value="authorized">Reconocer importe adicional a devolver (todavía no pagado)</option><option value="received">Registrar transferencia recibida y verificada</option><option value="compensation">Compensar un registro administrativo erróneo</option></select></label><div class="commercial-grid">'+input('financial_amount','Importe ($)','','number')+input('financial_bank','Banco de la cuenta receptora')+input('financial_account','Identificador estable de cuenta (sin CBU completo)')+input('financial_bank_date','Fecha bancaria','','date')+input('financial_reference','Identificador original de la operación bancaria')+'</div><p>Usá siempre el mismo banco e identificador de cuenta. Conservá los signos del identificador bancario; no agregues sufijos para evitar duplicados.</p><label>Motivo obligatorio<textarea name="financial_reason" maxlength="1000"></textarea></label><label>Fecha y hora del hecho<input name="financial_date" type="datetime-local" required></label><label>Registro erróneo a compensar<select name="financial_reverses"><option value="">Solo para compensaciones</option>'+movements.filter(m=>m.kind!=='compensation'&&!reversed.has(m.id)).map(option).join('')+'</select></label><label>Corregir importe bancario (compensación y reemplazo atómicos si está vigente)<select name="financial_replaces"><option value="">Nueva operación bancaria</option>'+movements.filter(m=>['received','refunded'].includes(m.kind)&&!movements.some(n=>n.replaces===m.id)).map(option).join('')+'</select></label><label><input name="financial_confirmed" type="checkbox"> Confirmo que el reintegro o cobro fue efectivamente realizado; si es una decisión pendiente o una corrección, confirmo su evidencia. Esta acción NO mueve dinero.</label><button type="submit" class="btn primary" data-financial-save>Registrar movimiento</button><button type="button" class="btn secondary" data-financial-read>Consultar resultado (sin escritura)</button><button type="button" class="btn ghost" data-financial-release>Resolver intento pendiente en el servidor</button><p role="status" data-status></p><details><summary>Historial financiero privado</summary>'+movements.map(m=>'<p>'+esc(m.kind==='compensation'?'Corrección contable (sin transferencia)':m.kind)+' · '+esc(m.amount)+' · '+esc(m.occurred_at)+(reversed.has(m.id)?' · Compensado: sin efecto en saldos':'')+(m.replaces?' · Reemplazo vinculado de '+esc(m.replaces):'')+'<br>Motivo: '+esc(m.reason)+'<br>Referencia: '+esc(refText(m))+'<br>Administrador: '+esc(m.actor)+' · Registro: '+esc(m.recorded_at)+'</p>').join('')+'</details>';
+    target.appendChild(form);let busy=false;
+    const message=text=>{if(current())form.querySelector('[data-status]').textContent=text;};
+    const pending=()=>{try{return marker();}catch{message('No se puede verificar la identidad persistida. No se admiten nuevos registros.');return 'blocked';}};
+    const paint=()=>{if(!current())return;const requestId=pending(),payload=financialPending.get(id);
+      for(const n of form.querySelectorAll('input,textarea,select'))n.disabled=busy||!!requestId;
+      form.querySelector('[data-financial-save]').disabled=busy||requestId==='blocked'||(!!requestId&&payload?.p_request_id!==requestId)||!navigator.locks?.request;
+      form.querySelector('[data-financial-save]').textContent=requestId?'Reintentar exactamente el mismo registro':'Registrar movimiento';
+      form.querySelector('[data-financial-read]').disabled=busy;
+      form.querySelector('[data-financial-release]').disabled=busy||!requestId||requestId==='blocked';
+    };
+    const settled=async(requestId,status)=>{
+      if(!current()||!['recorded','voided'].includes(status))return false;
+      if(marker()===requestId)localStorage.removeItem(key);
+      if(financialPending.get(id)?.p_request_id===requestId)financialPending.delete(id);
+      dispose();await refresh();return true;
+    };
+    const reconcile=async()=>{
+      const requestId=marker();if(!requestId){message('No hay una identidad pendiente en este navegador. Revisá el historial antes de registrar otro hecho.');return false;}
+      const result=await rpc('admin_checkout_financial_attempt',{p_order_id:id,p_request_id:requestId});
+      if(!current())return false;
+      if(await settled(requestId,result?.status))return true;
+      message('Resultado todavía desconocido: una solicitud demorada puede completarse. Conservamos su identidad. Consultá nuevamente o resolvé el intento en el servidor; no registres otro.');
+      return false;
+    };
+    const exclusive=async work=>{
+      if(!current()||busy)return;busy=true;paint();
+      try{
+        if(!navigator.locks?.request)throw Error('Se requiere un navegador con coordinación entre pestañas para registrar o resolver movimientos.');
+        await navigator.locks.request(key,async()=>{if(current())await work();});
+      }catch(error){message(error.message||'No se pudo confirmar. Se conserva la identidad pendiente.');}
+      finally{busy=false;paint();}
+    };
+    form.querySelector('[data-financial-read]').onclick=async()=>{
+      if(!current()||busy)return;busy=true;paint();try{await reconcile();}catch{message('No se pudo consultar. Conservamos la identidad; no registres otra operación.');}finally{busy=false;paint();}
+    };
+    form.querySelector('[data-financial-release]').onclick=()=>exclusive(async()=>{
+      const requestId=marker();if(!requestId)return;
+      if(!confirm('¿Resolver este intento en el servidor? Se esperará cualquier registro en curso. Si ya se registró se recuperará; si no, su identidad quedará impedida de registrar después. NO anula una transferencia ni un movimiento existente.'))return;
+      const result=await rpc('admin_resolve_checkout_financial_attempt',{p_order_id:id,p_request_id:requestId,p_confirmed:true});
+      if(!await settled(requestId,result?.status))message('Resultado no confirmado. Conservamos la identidad para consultar nuevamente.');
+    });
+    form.querySelector('[name="financial_replaces"]').onchange=()=>{
+      const m=movements.find(x=>x.id===read(form,'financial_replaces'));if(!m?.bank_reference)return;
+      form.querySelector('[name="financial_kind"]').value=m.kind;
+      for(const [field,k]of [['financial_bank','bank'],['financial_account','account'],['financial_bank_date','date'],['financial_reference','transaction']])form.querySelector('[name="'+field+'"]').value=m.bank_reference[k];
+    };
+    form.onsubmit=e=>{e.preventDefault();return exclusive(async()=>{
+      let requestId=marker(),payload=financialPending.get(id);
+      if(requestId&&payload?.p_request_id!==requestId){message('Intento recuperado sin datos privados en memoria. Consultá o resolvé su identidad antes de preparar otro.');return;}
+      if(!requestId){
+        const kind=read(form,'financial_kind'),amount=read(form,'financial_amount'),reason=read(form,'financial_reason'),date=read(form,'financial_date');
+        const reference={bank:read(form,'financial_bank'),account:read(form,'financial_account'),date:read(form,'financial_bank_date'),transaction:read(form,'financial_reference')};
+        if(!/^\d+(\.\d{1,2})?$/.test(amount)||Number(amount)<=0||Number(amount)>100000000||reason.length<3||!date||!Number.isFinite(Date.parse(date))||!check(form,'financial_confirmed')||(['received','refunded'].includes(kind)&&Object.values(reference).some(v=>!v||v.length>120))){message('Completá importe válido, motivo, fecha, referencia estructurada cuando corresponda y confirmación.');return;}
+        const reverse=read(form,'financial_reverses');if(kind==='compensation'&&!reverse){message('Seleccioná el registro erróneo; la compensación debe ser por su importe completo.');return;}
+        payload={p_order_id:id,p_expected_version:r.commercial.version,p_request_id:crypto.randomUUID(),p_kind:kind,p_amount:amount,p_reason:reason,p_bank_reference:['received','refunded'].includes(kind)?reference:null,p_occurred_at:new Date(date).toISOString(),p_confirmed:true,p_reverses:kind==='compensation'?reverse:null,p_replaces:['received','refunded'].includes(kind)?read(form,'financial_replaces')||null:null,p_atomic:['received','refunded'].includes(kind)&&!!read(form,'financial_replaces')&&!reversed.has(read(form,'financial_replaces'))};
+      }
+      if(!confirm(payload.p_atomic?'¿Corregir el importe del registro original? Su compensación y reemplazo se confirmarán juntos, conservando la referencia bancaria. No se mueve dinero ni se anulan reintegros reales.':payload.p_kind==='refunded'?'¿Confirmás que YA efectuaste este reintegro bancario? El sistema solo lo registra.':payload.p_kind==='compensation'?'¿Confirmás que el registro original era erróneo? Se agregará una compensación, sin borrar el original ni mover dinero.':'¿Confirmás este hecho financiero y su evidencia? No se ejecuta ninguna transferencia.'))return;
+      if(!requestId){localStorage.setItem(key,payload.p_request_id);if(marker()!==payload.p_request_id)throw Error('No se pudo conservar la identidad. No se envió el registro.');financialPending.set(id,payload);}
+      paint();message('Registrando…');
+      try{
+        const result=await rpc('admin_record_checkout_financial_movement',payload);if(!current())return;
+        if(result?.financial?.movements?.some(m=>m.id===payload.p_request_id))await settled(payload.p_request_id,'recorded');
+        else await reconcile();
+      }catch{if(!current())return;try{await reconcile();}catch{message('Resultado desconocido. Conservamos la identidad incluso al recargar. Consultá antes de actuar.');}}
+    });};
+    const onStorage=event=>{if(!current()){dispose();return;}if(event.key===key)paint();};
+    const dispose=()=>{window.removeEventListener?.('storage',onStorage);financialDisposers.delete(dispose);};
+    financialDisposers.add(dispose);window.addEventListener('storage',onStorage);
+    if(pending())message('Identidad pendiente recuperada. Consultá el resultado antes de preparar un nuevo movimiento.');
+    paint();
+  }
+
+
   function budgetEditor(target,id,version,c={}){
     const form=document.createElement('form');form.className='commercial-panel';form.innerHTML=`<h3>Acuerdo de presupuesto</h3><p>Conservá las condiciones del presupuesto convertido. La seña nunca se aplica automáticamente.</p>${input('agreement','Acuerdo explícito con el cliente',c.agreement)}<label><input type="checkbox" name="deposit" ${c.deposit_percent===50?'checked':''}> Se acordó expresamente una seña del 50%</label><button type="submit" class="btn secondary">Registrar acuerdo</button><p role="status" data-status></p>`;target.appendChild(form);
     form.onsubmit=e=>{e.preventDefault();if(!confirm('¿Registrar el acuerdo manual de este presupuesto? No acredita ningún pago.'))return;mutate(form,()=>rpc('admin_checkout_order_action',{p_order_id:id,p_expected_version:version,p_action:'budget_agreement',p_data:{agreement:read(form,'agreement'),deposit_percent:check(form,'deposit')?50:null}}),()=>order(id,target));};
   }
   if(delivery){delivery.loadAdmin=settings;delivery.renderAdminOrder=order;delivery.customerHtml=d=>d?.mode==='uber'?'<p>Solicitud Uber: consultá el comprobante para conocer la aprobación, la cotización vigente y los pagos del traslado. Coordinación manual con Cúbica.</p>':legacyCustomer?.(d)||'';}
   window.addEventListener('cubica:auth-ready',()=>{revision++;if(!allowed())for(const id of ['delivery-admin-content','order-delivery-panel']){const node=document.getElementById(id);if(node)node.textContent='';}});
-  window.cubicaCommercialAdmin={settings,order};
+  window.cubicaCommercialAdmin={settings,order,financialEditor};
 })();

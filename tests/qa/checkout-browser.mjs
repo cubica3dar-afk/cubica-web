@@ -72,6 +72,13 @@ try{
  await evaluate("window.confirm=()=>true");await click('[data-open]');await until("document.querySelector('[data-state]').textContent.includes('abiertas')");
  await click('[data-close]');await until("document.querySelector('[data-state]').textContent.includes('cerradas')");
  });
+ await check('refund controls desktop and mobile with explicit cancellation and no write',async()=>{
+ const before=await evaluate('window.qaCalls.length');
+ await evaluate("(()=>{const r=JSON.parse(sessionStorage.getItem('qa_checkout_synthetic_v1')).records[0].receipt;r.financial={received:19999,refunded:5000,retained:14999,refund_due:14999,movements:[]};const host=document.getElementById('order-delivery-panel');host.innerHTML='';window.cubicaCommercialAdmin.financialEditor(host,r,()=>true,async()=>{});document.querySelector('[name=financial_amount]').value='100';document.querySelector('[name=financial_reason]').value='Synthetic refund QA';document.querySelector('[name=financial_reference]').value='QA BANK ONLY';document.querySelector('[name=financial_bank]').value='QA BANK';document.querySelector('[name=financial_account]').value='QA ACCOUNT';document.querySelector('[name=financial_bank_date]').value='2026-12-01';document.querySelector('[name=financial_date]').value='2026-12-01T12:00';document.querySelector('[name=financial_confirmed]').checked=true;window.qaFinancialConfirmCount=0;window.confirm=()=>{window.qaFinancialConfirmCount++;return false;};})()");
+ await click('[data-financial-save]');await until('window.qaFinancialConfirmCount===1');assert.equal(await evaluate('window.qaCalls.length'),before);assert.equal(await evaluate("Object.keys(localStorage).some(k=>k.startsWith('cubica_financial_attempt_v2:'))"),false);
+ await shot('refund-admin-desktop',1280);await shot('refund-admin-mobile',390);
+ assert.equal(await evaluate('document.documentElement.scrollWidth<=window.innerWidth'),true);
+ });
  await check('simulated bank changes do not alter stored original receipt; logout clears private history',async()=>{
   const records=await db();assert.ok(records.records[0].receipt.options.bank.bank!=='SYNTHETIC BANK 26');
   await select('#qa-role','guest');assert.equal(await evaluate("document.getElementById('delivery-admin-content').textContent"),'');

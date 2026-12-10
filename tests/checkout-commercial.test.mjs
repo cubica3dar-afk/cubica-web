@@ -222,3 +222,70 @@ test('lost response and version conflict reread without repeating mutation',asyn
 test('unknown maintenance fails closed in UI without claiming purchases are closed',async()=>{const h=await maintenanceHarness({fail:'read'});assert.equal(h.host().querySelector('[data-open]').disabled,true);assert.equal(h.host().querySelector('[data-close]').disabled,true);assert.match(h.host().querySelector('[data-state]').textContent,/desconocido/);});
 test('maintenance double click makes one call and late logout response cannot repaint identity',async()=>{const h=await maintenanceHarness({closed:false,delay:true});const host=h.host();host.querySelector('[name="maintenance_reason"]').value='QA close';const p=host.querySelector('[data-close]').onclick();await tick();await host.querySelector('[data-close]').onclick();assert.equal(h.writes.length,1);h.ctx.session=null;h.emit('cubica:auth-ready');const before=host.querySelector('[data-state]').textContent;h.release();await p;assert.equal(host.querySelector('[data-state]').textContent,before);});
 test('maintenance reread preserves unsaved banking and reason fields',async()=>{const h=await maintenanceHarness();h.root.querySelector('[name="bank"]').value='UNSAVED QA';h.host().querySelector('[name="maintenance_reason"]').value='Draft reason';await h.host().querySelector('[data-read]').onclick();assert.equal(h.root.querySelector('[name="bank"]').value,'UNSAVED QA');assert.equal(h.host().querySelector('[name="maintenance_reason"]').value,'Draft reason');});
+
+async function refundEditorHarness({mode='ok',persistent=new Map(),movements=[],user={role:'admin',aal:'aal2',supabaseUserId:'synthetic-admin'}}={}){
+ const h=await setup({user});h.ctx.localStorage={getItem:k=>persistent.get(k)||null,setItem:(k,v)=>persistent.set(k,v),removeItem:k=>persistent.delete(k)};h.ctx.navigator.locks={request:async(_k,fn)=>fn()};h.admin();const rec={...structuredClone(receipt),financial:{received:100,refunded:0,retained:100,refund_due:100,movements:structuredClone(movements)}};let refreshes=0,release;const mutations=[];
+ h.ctx.window.cubicaSupabase.rpc=async(n,p)=>{if(n==='get_checkout_availability')return{data:false};if(n==='get_checkout_receipt'){if(mode==='unreadable')return{error:{code:'network'}};return{data:rec};}if(n==='admin_checkout_financial_attempt'){if(mode==='unreadable')return{error:{code:'network'}};return{data:{status:rec.financial.movements.some(m=>m.id===p.p_request_id)?'recorded':'unknown'}};}if(n==='admin_resolve_checkout_financial_attempt'){return{data:{status:rec.financial.movements.some(m=>m.id===p.p_request_id)?'recorded':'voided'}};}if(n!=='admin_record_checkout_financial_movement')return{data:options};mutations.push(structuredClone(p));if(mode==='delay')await new Promise(r=>release=r);if(mode==='conflict')return{error:{code:'40001'}};rec.financial.movements.push({id:p.p_request_id,kind:p.p_kind,amount:p.p_amount});if(mode==='lost'||mode==='unreadable')return{error:{code:'network'}};return{data:rec};};
+ const target=h.root.querySelector('#order-delivery-panel'),current=()=>h.ctx.session===user&&user?.role==='admin'&&user?.aal==='aal2';
+ const mount=()=>h.ctx.window.cubicaCommercialAdmin.financialEditor(target,rec,current,async()=>{refreshes++;});mount();const form=target.querySelector('form');
+ const fill=()=>{for(const [k,v]of Object.entries({financial_kind:'refunded',financial_amount:'50',financial_reason:'Synthetic refund',financial_bank:'QA BANK',financial_account:'QA ACCOUNT',financial_bank_date:'2026-12-01',financial_reference:'QA bank reference',financial_date:'2026-12-01T10:00'}))form.querySelector(`[name="${k}"]`).value=v;form.querySelector('[name="financial_confirmed"]').checked=true;};
+ return{...h,form,fill,mutations,mount,persistent,refreshes:()=>refreshes,release:()=>release?.(),submit:()=>form.onsubmit({preventDefault(){}})};
+}
+test('refund form requires confirmed facts and separate explicit confirmation',async()=>{const h=await refundEditorHarness();h.fill();await h.submit();assert.equal(h.mutations.length,0);h.ctx.confirm=()=>true;h.form.querySelector('[name="financial_confirmed"]').checked=false;await h.submit();assert.equal(h.mutations.length,0);h.form.querySelector('[name="financial_confirmed"]').checked=true;await h.submit();assert.equal(h.mutations.length,1);assert.equal(h.refreshes(),1);});
+test('refund lost response reconciles by read without another mutation',async()=>{const h=await refundEditorHarness({mode:'lost'});h.fill();h.ctx.confirm=()=>true;await h.submit();assert.equal(h.mutations.length,1);assert.equal(h.refreshes(),1);});
+test('refund unknown response retains exact payload and id for explicit retry',async()=>{const h=await refundEditorHarness({mode:'unreadable'});h.fill();h.ctx.confirm=()=>true;await h.submit();h.form.querySelector('[name="financial_amount"]').value='99';await h.submit();assert.deepEqual(h.mutations[0],h.mutations[1]);assert.equal(h.refreshes(),0);});
+test('refund stale version rereads but never auto retries or silently overwrites',async()=>{const h=await refundEditorHarness({mode:'conflict'});h.fill();h.ctx.confirm=()=>true;await h.submit();assert.equal(h.mutations.length,1);assert.equal(h.mutations[0].p_expected_version,1);assert.equal(h.refreshes(),0);assert.match(h.form.querySelector('[data-status]').textContent,/todavía desconocido/);});
+test('refund double click and late logout response cannot repaint private state',async()=>{const h=await refundEditorHarness({mode:'delay'});h.fill();h.ctx.confirm=()=>true;const first=h.submit();await tick();await h.submit();assert.equal(h.mutations.length,1);h.ctx.session=null;h.emit('cubica:auth-ready');h.release();await first;assert.equal(h.refreshes(),0);});
+test('refund AAL1 and customer cannot mount administrative financial form',async()=>{for(const user of [{role:'admin',aal:'aal1'},{role:'customer',aal:'aal2'}]){const h=await refundEditorHarness({user});assert.equal(h.form,null);assert.equal(h.mutations.length,0);}});
+test('cancelled customer receipt shows pending vs completed refund without private location or banking references',async()=>{const h=await setup();const r={...structuredClone(receipt),order_status:'Cancelado',pickup_instructions:'PRIVATE LOCATION',financial:{received:100,refunded:30,retained:70,refund_due:70,movements:[{kind:'refunded',amount:30,occurred_at:'2026-12-01',bank_reference:'PRIVATE BANK REF',reason:'PRIVATE REASON'}]}};const html=h.api.receiptHtml(r);assert.match(html,/Pendiente de devolución/);assert.match(html,/Reintegro realizado/);assert.ok(!html.includes('PRIVATE'));assert.ok(!html.includes('Productos abonados'));});
+
+test('real admin order renders refund editor for cancelled store orders and preserves budget controls',async()=>{for(const origin of ['store','budget']){const h=await setup({user:{role:'admin',aal:'aal2',supabaseUserId:'qa-admin'}});h.admin();const rec={...structuredClone(receipt),origin,order_status:origin==='store'?'Cancelado':'Confirmado',financial:{received:100,refunded:0,retained:100,refund_due:100,movements:[]}};h.ctx.window.cubicaSupabase.rpc=async n=>({data:n==='get_checkout_receipt'?rec:{settings:{},points:[]}});await h.ctx.window.cubicaCommercialAdmin.order(rec.order_id,h.root.querySelector('#order-delivery-panel'));assert.equal(!!h.root.querySelector('[name="financial_kind"]'),origin==='store');assert.equal(!!h.root.querySelector('[data-action="credit_products"]'),origin==='budget');}});
+
+test('refund reload/browser restart retains UUID only, blocks new write and resolves on server explicitly',async()=>{
+ const persistent=new Map(),a=await refundEditorHarness({mode:'unreadable',persistent});a.fill();a.ctx.confirm=()=>true;await a.submit();
+ assert.equal(persistent.size,1);const uuid=[...persistent.values()][0];assert.equal(uuid,a.mutations[0].p_request_id);assert.match(uuid,/^[a-f0-9-]{36}$/);assert.ok(!JSON.stringify([...persistent]).includes('QA bank'));
+ const b=await refundEditorHarness({persistent,mode:'conflict'});b.ctx.confirm=()=>true;await b.submit();assert.equal(b.mutations.length,0);assert.equal([...persistent.values()][0],uuid);
+ await b.form.querySelector('[data-financial-read]').onclick();assert.equal(persistent.size,1);assert.match(b.form.querySelector('[data-status]').textContent,/demorada puede completarse/);
+ b.ctx.confirm=()=>false;await b.form.querySelector('[data-financial-release]').onclick();assert.equal(persistent.size,1);
+ b.ctx.confirm=()=>true;await b.form.querySelector('[data-financial-release]').onclick();assert.equal(persistent.size,0);assert.equal(b.refreshes(),1);
+});
+test('refund lost resolution response keeps UUID and forbids new identity until positive reconciliation',async()=>{
+ const h=await refundEditorHarness({mode:'conflict'});h.fill();h.ctx.confirm=()=>true;await h.submit();const uuid=[...h.persistent.values()][0];
+ const original=h.ctx.window.cubicaSupabase.rpc;h.ctx.window.cubicaSupabase.rpc=async(n,p)=>n==='admin_resolve_checkout_financial_attempt'?{error:{message:'Lost response'}}:original(n,p);
+ await h.form.querySelector('[data-financial-release]').onclick();assert.equal([...h.persistent.values()][0],uuid);
+ await h.submit();assert.equal(h.mutations[1].p_request_id,uuid);
+ h.ctx.window.cubicaSupabase.rpc=async(n,p)=>n==='admin_checkout_financial_attempt'?{data:{status:'voided'}}:original(n,p);
+ await h.form.querySelector('[data-financial-read]').onclick();assert.equal(h.persistent.size,0);
+});
+test('refund account change/relogin drops private payload, retains scoped marker without exposing another account',async()=>{
+ const persistent=new Map(),a=await refundEditorHarness({mode:'unreadable',persistent});a.fill();a.ctx.confirm=()=>true;await a.submit();const old=[...persistent.entries()][0];
+ a.ctx.session=null;a.emit('cubica:auth-ready');
+ const b=await refundEditorHarness({persistent,user:{role:'admin',aal:'aal2',supabaseUserId:'synthetic-other'}});assert.equal(b.form.querySelector('[name="financial_reason"]').value,'');assert.equal(b.form.querySelector('[data-financial-save]').disabled,false);
+ const back=await refundEditorHarness({persistent});back.ctx.confirm=()=>true;await back.submit();assert.equal(back.mutations.length,0);assert.deepEqual([...persistent.entries()][0],old);
+});
+test('refund unavailable storage or cross-tab coordination fails closed before financial RPC',async()=>{
+ for(const failure of ['storage','locks']){
+  const h=await refundEditorHarness();h.fill();h.ctx.confirm=()=>true;
+  if(failure==='storage')h.ctx.localStorage.setItem=()=>{throw Error('Storage denied');};else h.ctx.navigator.locks=null;
+  await h.submit();assert.equal(h.mutations.length,0);
+ }
+});
+test('refund second tab observes persisted identity and cannot replace pending payload',async()=>{
+ const persistent=new Map(),a=await refundEditorHarness({mode:'delay',persistent}),b=await refundEditorHarness({persistent});
+ a.fill();a.ctx.confirm=()=>true;const wait=a.submit();await tick();b.fill();b.ctx.confirm=()=>true;await b.submit();
+ assert.equal(a.mutations.length,1);assert.equal(b.mutations.length,0);a.release();await wait;assert.equal(persistent.size,0);
+});
+test('customer and admin financial projection shows SQL due, compensated markers and no private data',async()=>{
+ const h=await setup(),r={...structuredClone(receipt),financial:{received:700,refunded:0,retained:700,assigned_price:700,commercial_due:300,products_due:300,overpayment:0,obligation:0,refund_due:0,movements:[{id:'old',kind:'received',amount:500,effective:false,bank_reference:'SECRET',reason:'SECRET'},{kind:'compensation',amount:500,reverses:'old'}]}};
+ r.commercial.products_total=1000;r.commercial.products_credited=700;
+ const html=h.api.receiptHtml(r);assert.match(html,/Saldo comercial pendiente:.*300/);assert.match(html,/Compensado: sin efecto en saldos/);assert.match(html,/Corrección contable \(sin transferencia\)/);assert.ok(!html.includes('SECRET'));
+});
+
+test('atomic financial correction selects original reference and preserves whole payload after lost response',async()=>{
+ const original={id:'12345678-1234-4234-8234-123456789abc',kind:'received',amount:1200,bank_reference:{bank:'QA BANK',account:'QA ACCOUNT',date:'2026-12-01',transaction:'QA ORIGINAL'},effective:true};
+ const h=await refundEditorHarness({mode:'unreadable',movements:[original]});h.fill();
+ const select=h.form.querySelector('[name="financial_replaces"]');select.value=original.id;select.onchange();
+ h.form.querySelector('[name="financial_amount"]').value='1300';await h.submit();assert.equal(h.mutations.length,0);
+ h.ctx.confirm=()=>true;await h.submit();assert.equal(h.mutations[0].p_atomic,true);assert.equal(h.mutations[0].p_replaces,original.id);assert.deepEqual(h.mutations[0].p_bank_reference,original.bank_reference);
+ h.form.querySelector('[name="financial_amount"]').value='1400';await h.submit();assert.deepEqual(h.mutations[0],h.mutations[1]);
+});
