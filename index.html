@@ -19,8 +19,10 @@
   }
   </script>
   <link rel="stylesheet" href="css/checkout-commercial.css?v=launch1">
+  <link rel="stylesheet" href="css/withdrawal.css?v=withdrawal1">
 </head>
 <body>
+<a class="withdrawal-entry" href="arrepentimiento.html">BOTÓN DE ARREPENTIMIENTO</a>
   <div id="toast-container" aria-live="polite"></div>
 
   <section id="welcome-view" class="welcome-screen hidden" aria-hidden="true">
@@ -92,6 +94,7 @@
         <button type="button" data-sidebar-section="analytics" class="admin-only"><span>⌗</span><span>Análisis</span></button>
         <button type="button" data-sidebar-section="delivery" class="admin-only"><span>↗</span><span>Entregas</span></button>
         <button type="button" data-sidebar-section="community" class="admin-only"><span>☏</span><span>Comunidad</span></button>
+        <button type="button" class="admin-only hidden" data-sidebar-section="withdrawals">Solicitudes de arrepentimiento</button>
         <button type="button" data-sidebar-section="configuration" data-stage-c="admin" class="admin-only hidden"><span>⚙</span><span>Configuración</span></button>
       </nav>
     </aside>
@@ -832,6 +835,7 @@
           </form>
         </div>
       </section>
+    <section id="section-withdrawals" class="page-section hidden"><h1>Solicitudes de arrepentimiento</h1><div id="withdrawal-admin-content"></div></section>
     </main>
     <footer class="site-footer hidden" data-stage-c="public" aria-label="Información de Cúbica">
       <strong>Cúbica 3D</strong>
@@ -1102,7 +1106,7 @@
 
   <script src="js/core.js?v=session-privacy1"></script>
   <script src="js/session-privacy.js?v=session-privacy1"></script>
-  <script src="js/ui-shell.js?v=session-identity1"></script>
+  <script src="js/ui-shell.js?v=withdrawal1"></script>
   <script src="js/store-ui.js?v=catalog-admin1"></script>
   <script src="js/products-ui.js?v=admin-stage-a2"></script>
   <script src="js/community-ui.js?v=community-privacy1"></script>
@@ -1145,5 +1149,6 @@
   <script src="js/checkout-commercial.js?v=refunds2"></script>
   <script src="js/checkout-commercial-admin.js?v=refunds-atomic1"></script>
   <script src="slicer.js?v=20261009-refactor2"></script>
+  <script src="js/withdrawal-admin.js?v=withdrawal1"></script>
 </body>
 </html>

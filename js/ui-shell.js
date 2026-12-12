@@ -188,7 +188,7 @@ function showSection(id){
     toast("Iniciá sesión para consultar tus pedidos.");
     id="login";
   }
-  if(["stock-finished","stock-supplies","budget","analytics","community","delivery","configuration"].includes(id)){
+  if(["stock-finished","stock-supplies","budget","analytics","community","delivery","configuration","withdrawals"].includes(id)){
     if(session?.role!=="admin"){
       toast("Esta sección es exclusiva del administrador.");
       id="login";
@@ -211,6 +211,7 @@ function showSection(id){
   closeProfileMenu();
   if(id==="store") renderProducts(); if(id==="cart") renderCart(); if(id==="orders") renderOrders();
   if(id==="profile") {renderProfile();window.cubicaDelivery?.renderProfile();window.cubicaBuyerProfile?.renderProfile();}
+  if(id==="withdrawals")window.cubicaWithdrawalAdmin?.load();
   if(id==="delivery")window.cubicaDelivery?.loadAdmin();
   if(id==="stock-finished") renderFinishedStock(); if(id==="stock-supplies") renderSupplies();
   if(id==="budget") renderBudget(); if(id==="analytics") renderAnalytics();
@@ -280,7 +281,7 @@ function renderProfile(){
   }
 }
 function renderApp(){
-  const redirectPrivate=!session&&["profile","orders","mfa","stock-finished","stock-supplies","budget","analytics","community","delivery","configuration"].some(id=>{
+  const redirectPrivate=!session&&["profile","orders","mfa","stock-finished","stock-supplies","budget","analytics","community","delivery","configuration","withdrawals"].some(id=>{
     const page=$("section-"+id);
     return page&&!page.classList.contains("hidden");
   });
