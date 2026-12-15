@@ -13,3 +13,12 @@ entrypoint = "./functions/site-assets/index.ts"
 [functions.submit-suggestion]
 verify_jwt = false
 entrypoint = "./functions/submit-suggestion/index.ts"
+
+# Public receipt/verification: no Auth account required; no order-maintenance gate.
+[functions.withdrawal]
+verify_jwt = false
+entrypoint = "./functions/withdrawal/index.ts"
+# Separate authenticated worker. Not scheduled or deployed by this change.
+[functions.withdrawal-emails]
+verify_jwt = false
+entrypoint = "./functions/withdrawal-emails/index.ts"
