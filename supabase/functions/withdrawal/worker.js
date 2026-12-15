@@ -35,7 +35,10 @@ export function createHandler({env,fetchImpl=fetch,rpcClient=createRpcClient}){
    const {data,error}=await client.rpc(name,args);
    // The shared client deliberately omits DB details: all uncertain receives remain recoverable.
    if(error)return reply(b.action==='verify'?400:503,{error:b.action==='verify'?'invalid_or_expired':'unconfirmed'});
-   return reply(200,{receipt:data});
+   if (!data) return reply(200, {receipt:null});
+   const receipt = {code:data.code, received_at:data.received_at, state:data.state};
+   if (b.action === 'verify') receipt.identity_verified = data.identity_verified === true;
+   return reply(200, {receipt});
   }catch{return reply(503,{error:'unconfirmed'});}
  };
 }

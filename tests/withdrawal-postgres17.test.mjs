@@ -1,3 +1,4 @@
+import { testExternalIntake } from './withdrawal-intake-cases.mjs';
 import fs from 'node:fs';import assert from 'node:assert/strict';import path from 'node:path';import net from 'node:net';import {randomBytes,randomUUID,createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';import pg from 'pg';
 const root=process.cwd(),bin=path.join(root,'outputs/pg17-qa/pgsql/bin'),run=fs.mkdtempSync(path.join(root,'outputs/pg17-qa/withdrawal-')),data=path.join(run,'data'),password=randomBytes(32).toString('hex');
 const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const port=listener.address().port;await new Promise(r=>listener.close(r));
@@ -22,10 +23,10 @@ try{
  const verify=(c,id,secret=hash('verify:'+id))=>scalar(c,'select public.withdrawal_verify($1,$2) v',[id,secret]);
  const detail=id=>scalar(db,'select public.admin_withdrawal_detail($1) v',[id]);const action=(c,id,v,op=randomUUID(),act='processing',d={reason:'Synthetic review'})=>scalar(c,'select public.admin_withdrawal_action($1,$2,$3,$4,$5) v',[id,v,op,act,d]);
  const id=randomUUID();let initial;
- await test('anonymous account-free receipt via service gateway; no order number or reason',async()=>{await auth(db,'service_role');initial=await receive(db,id);assert.match(initial.code,/^ARR-[A-F0-9]{20}$/);assert.equal(initial.state,'received');assert.equal(initial.identity_verified,false);await auth(db);assert.equal(await scalar(db,'select count(*)::int v from public.orders'),0);});
+ await test('anonymous account-free receipt via service gateway; no order number or reason',async()=>{await auth(db,'service_role');initial=await receive(db,id);assert.match(initial.code,/^ARR-[A-F0-9]{20}$/);assert.equal(initial.state,'received');assert.equal('identity_verified' in initial,false);await auth(db);assert.equal(await scalar(db,'select count(*)::int v from public.orders'),0);});
  await test('replay same identity preserves original date, code, queue and audit',async()=>{const r=await receive(db,id);assert.deepEqual(r,initial);assert.equal(await scalar(db,'select count(*)::int v from private.withdrawal_mail'),2);assert.equal(await scalar(db,'select count(*)::int v from private.withdrawal_history'),1);});
  await test('identity reuse with different email rejected atomically',async()=>{await assert.rejects(receive(db,id,'other@example.invalid'),e=>e.code==='22023');});
- await test('public status has no email, order, financial, internal or token data',async()=>{assert.deepEqual(Object.keys(await lookup(db,id)).sort(),['code','received_at','identity_verified','state','resolution'].sort());assert.equal(await lookup(db,id,hash('wrong')),null);assert.equal(await lookup(db,randomUUID()),null);});
+ await test('public status has no email, order, financial, internal or token data',async()=>{assert.deepEqual(Object.keys(await lookup(db,id)).sort(),['code','received_at','state'].sort());assert.equal(await lookup(db,id,hash('wrong')),null);assert.equal(await lookup(db,randomUUID()),null);});
  for(const role of ['anon','authenticated','service_role'])await test(role+' cannot read private tables',async()=>{await auth(db,role);for(const t of ['withdrawal_requests','withdrawal_history','withdrawal_mail','withdrawal_financial_links','withdrawal_resolutions'])await assert.rejects(db.query('select * from private.'+t),e=>e.code==='42501');await auth(db);});
  for(const [role,aal,isAdmin]of [['anon','aal1',false],['authenticated','aal1',true],['authenticated','aal2',false]])await test(`admin denied ${role}/${aal}/${isAdmin}`,async()=>{await auth(db,role,aal,isAdmin);await assert.rejects(scalar(db,'select public.admin_withdrawals() v'),e=>e.code==='42501');await assert.rejects(action(db,id,1),e=>e.code==='42501');await auth(db);});
  await test('admin AAL2 can read; version conflict changes nothing',async()=>{await auth(db,'authenticated');assert.equal((await detail(id)).request.version,1);await assert.rejects(action(db,id,0),e=>e.code==='40001');await auth(db);});
@@ -38,10 +39,20 @@ try{
  await test('different email requires documented independent ownership evidence',async()=>{await assert.rejects(action(db,id,3,undefined,'link_order',{reason:'Synthetic review',order_id:order}),/identity/);const r=await action(db,id,3,undefined,'link_order',{reason:'Synthetic review',order_id:order,identity_evidence:'Synthetic independent proof validated under test'});assert.equal(r.request.order_id,order);});
  await test('linking existing movement does not create debt, refund, stock or cancel delivered order',async()=>{const before=await scalar(db,'select to_jsonb(o) v from public.orders o where id=$1',[order]);await action(db,id,4,undefined,'link_movement',{reason:'Synthetic link',movement_id:movement});await assert.rejects(action(db,id,5,undefined,'link_movement',{reason:'Duplicate link',movement_id:movement}),e=>e.code==='23505');assert.deepEqual(await scalar(db,'select to_jsonb(o) v from public.orders o where id=$1',[order]),before);assert.equal(await scalar(db,'select count(*)::int v from private.checkout_financial_movements'),1);});
  await test('physical return records inspection only without restocking',async()=>{await action(db,id,5,undefined,'return',{reason:'Synthetic inspection',return_status:'received_for_inspection'});assert.equal(await scalar(db,'select stock v from public.orders where id=$1',[order]),0);});
- await test('resolution creates one frozen message; close requires communication',async()=>{await action(db,id,6,undefined,'resolve',{reason:'Synthetic decision',public_text:'Synthetic response. Contact us to coordinate.'});await assert.rejects(action(db,id,7,undefined,'close'),/communication/);await action(db,id,7,undefined,'manual_communication',{reason:'Synthetic call completed',evidence:'Synthetic proof of actual manual communication'});await action(db,id,8,undefined,'close');});
+ await test('resolution creates one frozen message; close requires communication',async()=>{await action(db,id,6,undefined,'resolve',{reason:'Synthetic decision',public_text:'Synthetic response. Contact us to coordinate.'});await assert.rejects(action(db,id,7,undefined,'close'),/communication/);await action(db,id,7,undefined,'manual_communication',{reason:'Synthetic call completed',purpose:'resolution',evidence:'Synthetic proof of actual manual communication'});await action(db,id,8,undefined,'close');});
  await test('audit is append-only even owner',async()=>{await assert.rejects(db.query('delete from private.withdrawal_history where request_id=$1',[id]),e=>e.code==='42501');});
  await test('provider outage leaves receipt and queue; payload freezes; lease ownership checked',async()=>{const jobs=await scalar(db,'select public.withdrawal_mail_claim() v'),j=jobs[0];assert.ok(j);const payload={text:'Synthetic __WITHDRAWAL_VERIFY_LINK__'};assert.deepEqual(await scalar(db,'select public.withdrawal_mail_prepare($1,$2,$3) v',[j.id,j.lease,payload]),payload);assert.deepEqual(await scalar(db,'select public.withdrawal_mail_prepare($1,$2,$3) v',[j.id,j.lease,{text:'changed'}]),payload);await assert.rejects(db.query('select public.withdrawal_mail_finish($1,$2,null,null)',[j.id,randomUUID()]));await db.query('select public.withdrawal_mail_finish($1,$2,null,$3)',[j.id,j.lease,'network']);assert.ok(await lookup(db,id));});
- await test('20 hour provider idempotency window exhausted goes manual; 18h alerts enqueued once',async()=>{await db.query("update private.withdrawal_requests set received_at=clock_timestamp()-interval '19 hours' where state='received'");await db.query("update private.withdrawal_mail set status='pending',next_at=clock_timestamp(),first_attempt=clock_timestamp()-interval '21 hours' where kind='receipt'");await scalar(db,'select public.withdrawal_mail_claim() v');assert.ok(await scalar(db,"select count(*)::int v from private.withdrawal_mail where status='manual'"));const alerts=await scalar(db,"select count(*)::int v from private.withdrawal_mail where kind='alert'");assert.ok(alerts>0);await scalar(db,'select public.withdrawal_mail_claim() v');assert.equal(await scalar(db,"select count(*)::int v from private.withdrawal_mail where kind='alert'"),alerts);});
+ await test('20 hour provider idempotency window exhausted goes manual; 18h alerts enqueued once',async()=>{
+   const old=await agedRequest(19);
+   await db.query("update private.withdrawal_mail set status='pending',next_at=clock_timestamp()-interval '1 day',first_attempt=clock_timestamp()-interval '21 hours' where request_id=$1 and kind='receipt'",[old]);
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   assert.equal(await scalar(db,"select status v from private.withdrawal_mail where request_id=$1 and kind='receipt'",[old]),'manual');
+   // The later manual-failure alert is independent of the original deadline alarm.
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   const rows=await db.query("select revision from private.withdrawal_mail where request_id=$1 and kind='alert' order by revision",[old]);
+   assert.deepEqual(rows.rows.map(row=>row.revision),[1,2]);
+ });
  await test('provider accepted differs from delivered and bounce audit',async()=>{const m=(await db.query("select id,lease from private.withdrawal_mail where status='leased' limit 1")).rows[0];await db.query('select public.withdrawal_mail_finish($1,$2,$3,null)',[m.id,m.lease,'synthetic-provider']);await db.query("select public.withdrawal_mail_status($1,'synthetic-provider','bounced')",[m.id]);assert.equal(await scalar(db,'select status v from private.withdrawal_mail where id=$1',[m.id]),'bounced');});
  await test('rate limits stop mail abuse with no partial receipt',async()=>{const ip=randomUUID();for(let i=0;i<3;i++)await receive(db,randomUUID(),'rate@example.invalid',ip);await assert.rejects(receive(db,randomUUID(),'rate@example.invalid',ip),/rate_limited/);});
 
@@ -52,5 +63,137 @@ try{
  await test('provider status polling schedules batches fairly without resending messages',async()=>{await db.query("update private.withdrawal_mail set status='accepted',next_at=clock_timestamp()-interval '1 minute' where status in ('pending','leased','manual')");const first=await scalar(db,'select public.withdrawal_mail_pending_status() v');const second=await scalar(db,'select public.withdrawal_mail_pending_status() v');assert.ok(first.length>0);assert.equal(second.some(x=>first.some(y=>x.id===y.id)),false);});
 
  await test('pseudonymous antispam buckets expire without deleting requests or audit',async()=>{await db.query("insert into private.withdrawal_limits values('synthetic-old',clock_timestamp()-interval '3 days',1)");const before=await scalar(db,'select count(*)::int v from private.withdrawal_requests');await receive(db,randomUUID());assert.equal(await scalar(db,"select count(*)::int v from private.withdrawal_limits where key='synthetic-old'"),0);assert.equal(await scalar(db,'select count(*)::int v from private.withdrawal_requests'),before+1);});
+
+ // Insert clock-controlled synthetic fixtures; never edit the date of a web receipt.
+ async function agedRequest(hours) {
+   const id = randomUUID();
+   await db.query(`
+     insert into private.withdrawal_requests
+       (id,received_at,email,access_hash,payload_hash,verify_hash)
+     values ($1,clock_timestamp()-$2::integer*interval '1 hour',$3,$4,$5,$6)`,
+     [id,hours,'followup@example.invalid',hash('access:'+id),hash('payload:'+id),hash('verify:'+id)]);
+   await db.query("insert into private.withdrawal_mail(request_id,kind) values($1,'receipt')",[id]);
+   return id;
+ }
+ async function manage(id, kind, fields={}) {
+   const { request }=await detail(id);
+   return action(db,id,request.version,randomUUID(),kind,{reason:'Synthetic administrative action',...fields});
+ }
+ const mailFor=async(id,kind)=>(await db.query('select * from private.withdrawal_mail where request_id=$1 and kind=$2',[id,kind])).rows[0];
+ const setProvider=async(id,kind)=>{
+   const provider='synthetic-'+randomUUID();
+   // Simulate the worker's successful submission after an acquired lease.
+   const lease=randomUUID();
+   const msg=(await db.query("update private.withdrawal_mail set status='leased',lease=$3 where request_id=$1 and kind=$2 returning id",[id,kind,lease])).rows[0];
+   await db.query('select public.withdrawal_mail_finish($1,$2,$3,null)',[msg.id,lease,provider]);
+   return {id:msg.id,provider};
+ };
+ const providerUpdate=(m,status)=>db.query('select public.withdrawal_mail_status($1,$2,$3)',[m.id,m.provider,status]);
+ const alertRows=async(id)=>(await db.query("select revision from private.withdrawal_mail where request_id=$1 and kind='alert' order by revision",[id])).rows.map(row=>row.revision);
+ const proof={evidence:'Synthetic action actually performed'};
+ const protectedCase=await agedRequest(25);
+ let resolutionMessage;
+ await test('initiator never gains private order or verified-mail details after victim verification or resolution',async()=>{
+   assert.deepEqual(Object.keys(await lookup(db,protectedCase)).sort(),['code','received_at','state']);
+   assert.equal((await verify(db,protectedCase)).identity_verified,true);
+   const privateText='Private synthetic coordination, payable amount and address';
+   await manage(protectedCase,'resolve',{public_text:privateText});
+   const visible=await lookup(db,protectedCase);
+   assert.deepEqual(Object.keys(visible).sort(),['code','received_at','state']);
+   assert.equal(JSON.stringify(visible).includes(privateText),false);
+   assert.equal((await mailFor(protectedCase,'resolution')).public_text,privateText);
+ });
+ await test('resolved and accepted without delivery stays actionable and cannot close',async()=>{
+   resolutionMessage=await setProvider(protectedCase,'resolution');
+   const {followup}=await detail(protectedCase);
+   assert.equal(followup.code_communication,'pending');
+   assert.equal(followup.resolution_communication,'accepted');
+   assert.equal(followup.measures_at,null);
+   assert.equal(followup.fulfilled_at,null);
+   assert.equal(followup.overdue,true);
+   assert.equal(followup.attention_needed,true);
+   await assert.rejects(manage(protectedCase,'close'),/communication_required/);
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   assert.deepEqual(await alertRows(protectedCase),[1]);
+ });
+ await test('documented resolution delivery allows workflow closure but outstanding code communication and measures remain overdue',async()=>{
+   await providerUpdate(resolutionMessage,'delivered');
+   const {request,followup}=await manage(protectedCase,'close');
+   assert.equal(request.state,'closed');
+   assert.equal(followup.resolution_communication,'delivered');
+   assert.equal(followup.fulfilled_at,null);
+   assert.equal(followup.overdue,true);
+   assert.equal(followup.deadline_missed,true);
+   const page=await scalar(db,'select public.admin_withdrawals($1,$2,0) v',[request.code,'closed']);
+   assert.equal(page.items.length,1);
+   assert.deepEqual(page.items[0].followup,followup);
+   assert.equal(page.items[0].communication_alert,true);
+ });
+ await test('late bounce after observed delivery and closure stays visible and queues a distinct alert once',async()=>{
+   await db.query("update private.withdrawal_mail set next_at=clock_timestamp()-interval '1 hour' where id=$1",[resolutionMessage.id]);
+   const due=await scalar(db,'select public.withdrawal_mail_pending_status() v');
+   assert.ok(due.some(m=>m.id===resolutionMessage.id));
+   await providerUpdate(resolutionMessage,'bounced');
+   await providerUpdate(resolutionMessage,'delivered'); // old poll response cannot undo the bounce
+   await providerUpdate(resolutionMessage,'bounced');
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   assert.deepEqual(await alertRows(protectedCase),[1,3]);
+   const {request,history,followup}=await detail(protectedCase);
+   assert.equal(request.state,'closed');
+   assert.equal(followup.resolution_communication,'bounced');
+   assert.equal(followup.delivery_failure,true);
+   assert.equal(history.filter(h=>h.action==='provider_bounced').length,1);
+ });
+ await test('alternative communications independently cover receipt and resolution; late completion preserves evidence of missed deadlines',async()=>{
+   await assert.rejects(manage(protectedCase,'manual_communication',proof),/purpose_and_evidence/);
+   await manage(protectedCase,'manual_communication',{...proof,purpose:'receipt'});
+   let {followup}=await detail(protectedCase);
+   assert.equal(followup.code_communication,'alternative');
+   assert.equal(followup.resolution_communication,'bounced');
+   assert.equal(followup.overdue,true);
+   assert.equal(followup.alternative_resolution_at,null);
+   await assert.rejects(manage(protectedCase,'record_fulfillment',proof),/measures_required/);
+   await assert.rejects(manage(protectedCase,'record_measures',{evidence:'short'}),/material_evidence_required/);
+   await manage(protectedCase,'record_measures',proof);
+   followup=(await detail(protectedCase)).followup;
+   assert.equal(followup.fulfilled_at,null);
+   assert.ok(followup.measures_at);
+   assert.equal(followup.overdue,false);
+   assert.equal(followup.attention_needed,true); // resolution bounced
+   await manage(protectedCase,'manual_communication',{...proof,purpose:'resolution'});
+   ({ followup }=await manage(protectedCase,'record_fulfillment',proof));
+   assert.ok(followup.fulfilled_at);
+   assert.ok(followup.alternative_resolution_at);
+   assert.equal(followup.attention_needed,false);
+   assert.equal(followup.deadline_missed,true);
+   assert.equal(followup.delivery_failure,true);
+ });
+ await test('unconfirmed transport after processing is visible independently of confirmed delivery failures',async()=>{
+   const fresh=await agedRequest(1);
+   await manage(fresh,'processing');
+   const lease=randomUUID();
+   const msg=(await db.query("update private.withdrawal_mail set status='leased',lease=$2 where request_id=$1 and kind='receipt' returning id",[fresh,lease])).rows[0];
+   await db.query('select public.withdrawal_mail_finish($1,$2,null,$3)',[msg.id,lease,'transport_unconfirmed']);
+   const {followup}=await detail(fresh);
+   assert.equal(followup.code_communication,'pending');
+   assert.equal(followup.send_unconfirmed,true);
+   assert.equal(followup.delivery_failure,false);
+   assert.equal(followup.attention_needed,true);
+   assert.equal(followup.overdue,false);
+ });
+ await test('receipt email failure produces an immediate independent alert before 18h and does not count as code delivery',async()=>{
+   const fresh=await agedRequest(1);
+   const message=await setProvider(fresh,'receipt');
+   await providerUpdate(message,'bounced');
+   const {followup}=await detail(fresh);
+   assert.equal(followup.code_communication,'bounced');
+   assert.equal(followup.failed_code,true);
+   assert.equal(followup.overdue,false);
+   assert.equal(followup.attention_needed,true);
+   await scalar(db,'select public.withdrawal_mail_claim() v');
+   assert.deepEqual(await alertRows(fresh),[2]);
+ });
+ await testExternalIntake({db,test,assert,auth,receive,verify,detail,action,scalar,connect,randomUUID,admin});
  console.log('WITHDRAWAL POSTGRES PASS '+count+' '+run);fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({passed:count,synthetic:true,independentConnections:true}));
 }finally{await Promise.all(clients.map(c=>c.end()));if(started)exe('pg_ctl',['-D',data,'-m','fast','-w','stop']);}

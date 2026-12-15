@@ -4,7 +4,7 @@ No ejecutar como parte del Draft. No hay migración general, activación de work
 
 ## Antes de intervenir
 
-1. Aprobar el SHA exacto del PR y releer main. Confirmar compatibilidad con PR14, 52 migraciones y ausencia de los seis objetos nuevos. Si cambió el historial, detenerse y evaluar; no reparar ni ignorar discrepancias.
+1. Aprobar el SHA exacto del PR y releer main. Confirmar compatibilidad con PR14, 52 migraciones y ausencia de la versión y de todos los objetos nuevos. Si cambió el historial, detenerse y evaluar; no reparar ni ignorar discrepancias.
 2. Verificar mantenimiento cerrado versión 4, Uber deshabilitado y estado comercial vigente mediante lecturas. No cambiar estas configuraciones. No usar CUB-20261207-0302 para modificaciones.
 3. Aprobar responsable, cobertura de atención, textos, retención, remitente e intervención manual en fallos. Confirmar que contacto@cubica3d.ar recibe y pedidos@cubica3d.ar es un destinatario interno autorizado (existencia/recepción confirmadas por el titular).
 4. Actualizar respaldo cifrado conforme al procedimiento vigente, verificar recuperación esencial y SHA-256, replicar a D:\backup cubica sin borrar anteriores. Mantener exclusión aceptada de PDF privados. No pedir claves secret/service_role por chat.
@@ -27,8 +27,8 @@ try {
     'INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES($1,$2,$3)',
     ['20261212180728', [sqlExactoDelCommitAprobado], 'public_withdrawal']
   );
-  // Dentro de ESTA conexión: 53 entradas; seis tablas con RLS y ACL cerradas;
-  // tres triggers inmutables; doce RPC con ACL explícita; helper privado sin acceso;
+  // Dentro de ESTA conexión: 53 entradas; todas las tablas privadas con RLS y ACL cerradas;
+  // triggers de inmutabilidad y de origen; RPC con ACL explícita; helpers privados sin acceso;
   // financial_admin intacta; ninguna alteración de las filas/funciones comerciales.
   commitEnviado = true;
   await db.query('COMMIT');
@@ -48,7 +48,7 @@ El código es una guía del instalador supervisado, no un ejecutable de producci
 3. Desplegar `withdrawal-emails`, protegida por su bearer propio aunque verify_jwt=false. Preparar y autorizar un job separado por minuto con secreto protegido; no editar `cubica-order-emails` ni otros jobs. Validar autenticación del worker, observabilidad y suplencia manual. Nunca ejecutar trabajadores en pruebas sin autorización de envío.
 4. Desplegar `withdrawal` con verify_jwt=false (público por diseño), CORS exacto y comprobación de IP confiable. La RPC de inserción sigue inaccesible directamente a anon/authenticated. Desde este momento el endpoint puede recibir solicitudes aunque no exista el enlace en la portada: debe estar preparada la atención y entrega de correo. La migración y la cola deben instalarse primero.
 5. Prueba integral autorizada con casillas propias: Auth AAL1/AAL2 y PostgREST real, recepción sin cuenta, código/fecha, verificación, identidad diferente, idempotencia y caída controlada sin tocar colas comerciales. Comprobar aceptación/entrega y que no se filtran datos por logs ni tracking de enlaces. No declarar estas pruebas aprobadas a partir de dobles locales.
-6. Solo después de aprobar los puntos anteriores y los textos, autorizar Ready y merge commit del PR. Pages usa main/(root), por lo que el merge publica automáticamente. Antes del merge revisar nuevamente esa configuración y ausencia de integraciones nuevas. No activar full. Comprobar caché `withdrawal1` en CSS, los dos módulos nuevos, su configuración y ui-shell; los recursos de checkout/refunds conservan sus versiones.
+6. Solo después de aprobar los puntos anteriores y los textos, autorizar Ready y merge commit del PR. Pages usa main/(root), por lo que el merge publica automáticamente. Antes del merge revisar nuevamente esa configuración y ausencia de integraciones nuevas. No activar full. Comprobar las versiones de cada recurso de index y arrepentimiento.html, incluyendo los scripts de coordinación, recepción externa y administración con `withdrawal2`; los recursos de checkout/refunds conservan sus versiones.
 7. Lecturas posteriores: enlace primer ingreso/móvil y sobre bienvenida, mantenimiento cerrado, navegación catálogo/checkout, acceso AAL2 y cierre de sesión, recepción sin acceso a pedidos, 53 migraciones y conservación de datos previos. Cualquier solicitud de prueba o correo real requiere autorización específica y casillas controladas.
 
 ## Contingencia
@@ -57,5 +57,5 @@ El código es una guía del instalador supervisado, no un ejecutable de producci
 - COMMIT ambiguo: consultar versión y definiciones antes de decidir. No reenviar SQL ni hacer rollback/restauración automática.
 - Backend instalado, frontend fallido: mantener backend y datos; no eliminar la cola ni solicitudes ya recibidas. Atender por canal alternativo, registrar comunicaciones reales y resolver publicación con autorización. El checkout anterior no depende de estos objetos.
 - Proveedor caído: el formulario sigue entregando constancia si PostgreSQL está operativo. Revisar pendientes desde Administración; no reiniciar identidades para forzar envíos. Al agotarse la ventana de idempotencia el worker detiene el reintento y señala atención manual. Consultar proveedor antes de reenviar por otro medio, documentando la acción; no eliminar mensajes aceptados.
-- Endpoint inaccesible: el correo alternativo está en HTML y funciona incluso si falla JavaScript. Conservar la fecha del correo recibido en el expediente humano; el panel no permite fabricar retroactivamente una recepción automática. No obligar a reenviar para reconocer el derecho.
+- Endpoint inaccesible: el correo alternativo está en HTML y funciona incluso si falla JavaScript. Conservar el mensaje recibido y, cuando el sistema esté disponible, registrarlo en Administración mediante la recepción externa. Incorporar el canal, fecha original, referencia estable y evidencia. Si ya existe una recepción web, asociar el contacto al expediente revisado y conservar su fecha web. No obligar a reenviar para reconocer el derecho.
 - Si ya hubo solicitudes reales, retirar código no revierte obligaciones ni borra su historia. Restaurar backups sobre producción o quitar tablas requeriría otra decisión expresa. Compras y Uber permanecen en su estado aprobado durante toda esta instalación.

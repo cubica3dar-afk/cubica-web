@@ -1,6 +1,6 @@
 # Textos y decisiones de atención — borrador NO aprobado para publicación
 
-Revisión de fuentes oficiales: 12/12/2026. Estos textos requieren aprobación comercial y revisión jurídica del caso de Cúbica; el Draft técnico no certifica cumplimiento integral.
+Revisión de fuentes oficiales: 14/12/2026. Estos textos requieren aprobación comercial y revisión jurídica del caso de Cúbica; el Draft técnico no certifica cumplimiento integral.
 
 ## Requisitos considerados
 
@@ -10,7 +10,7 @@ La Disposición 3/2026 admite verificaciones razonables por medios habituales so
 
 La Ley 24.240, artículo 34, contempla diez días corridos desde entrega o contratación, lo último que ocurra, sin responsabilidad del consumidor. Coordinar la devolución a cargo del proveedor cuando corresponda; no descontar materiales automáticamente. [Texto actualizado](https://www.argentina.gob.ar/normativa/nacional/ley-24240-638/actualizacion).
 
-Las excepciones del CCyC 1116 deben evaluarse con evidencia de especificaciones/personalización real. No todo producto 3D es personalizado. El sistema no deniega automáticamente por uso, fabricación a pedido o tiempo transcurrido; la administración debe considerar normativa aplicable, información al contratar y derechos por defectos/garantías. [Código Civil y Comercial](https://www.argentina.gob.ar/normativa/nacional/235975/texto). Revisar el texto consolidado y su relación con las disposiciones antes de aprobar decisiones individuales.
+El artículo 3 de la Disposición 954/2025 remite al artículo 1116 del CCyC, salvo pacto en contrario. Distingue además uso o consumo efectivo anterior al ejercicio, adquisiciones destinadas a reventa o integración en procesos económicos relacionados y productos perecederos. Registrar qué hechos sustentan una eventual excepción en el caso concreto. Un embalaje abierto, una etiqueta de catálogo o una compra de varias unidades, por sí solos, no acreditan esas circunstancias. Para personalización, examinar las especificaciones proporcionadas por el consumidor y lo efectivamente contratado. El formulario recibe todos los casos y deja la decisión fundamentada a la gestión posterior. Las garantías por defectos conservan su vía. No todo producto 3D es personalizado. El sistema no deniega automáticamente por uso, fabricación a pedido o tiempo transcurrido; la administración debe considerar normativa aplicable, información al contratar y derechos por defectos/garantías. [Código Civil y Comercial](https://www.argentina.gob.ar/normativa/nacional/ley-26994-235975/actualizacion). Revisar el texto consolidado y su relación con las disposiciones antes de aprobar decisiones individuales.
 
 ## Borrador de información al consumidor
 
@@ -27,6 +27,6 @@ Evaluaremos el caso conforme a los derechos y excepciones aplicables, sin descar
 - Horario REAL informado: lunes a sábado, 9 a 14. No fue ampliado artificialmente. Son cinco horas por día: no permite afirmar que se cumple el mínimo indicado para atención exclusivamente electrónica.
 - Falta definir el área responsable. No se inventó un nombre. El frontend conserva este dato vacío y no anuncia cobertura inexistente.
 - Resolver con el titular cobertura real de atención, suplencia, domingos/feriados y control de pendientes dentro de 24 horas. La recepción automática 24/7 no equivale a atención humana ni a efectivización del derecho.
-- Aprobar retención, información de privacidad, condiciones de devolución y los textos definitivos antes de publicar. Propuesta: revisar expedientes cerrados a 24 meses, conservando solo lo exigible por obligaciones legales o controversias; no se activa eliminación automática.
+- Aprobar retención, información de privacidad, condiciones de devolución y los textos definitivos antes de publicar. El plazo y sus excepciones quedan pendientes de decisión documentada.
 
 No inventar un plazo de acreditación bancaria ni una dirección de devolución. Cada coordinación debe proteger los domicilios privados existentes. No exigir retiro presencial o gastos al consumidor como condición general para registrar el arrepentimiento.
