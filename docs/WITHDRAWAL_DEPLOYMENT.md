@@ -2,6 +2,8 @@
 
 No ejecutar como parte del Draft. No hay migración general, activación de worker ni envío productivo en esta tarea.
 
+La validación con servicios y casillas de QA está descrita en [el procedimiento integral no productivo](WITHDRAWAL_INTEGRATION_QA.md). Requiere aprobación independiente antes de preparar el entorno o procesar envíos.
+
 ## Antes de intervenir
 
 1. Aprobar el SHA exacto del PR y releer main. Confirmar compatibilidad con PR14, 52 migraciones y ausencia de la versión y de todos los objetos nuevos. Si cambió el historial, detenerse y evaluar; no reparar ni ignorar discrepancias.
@@ -48,7 +50,7 @@ El código es una guía del instalador supervisado, no un ejecutable de producci
 3. Desplegar `withdrawal-emails`, protegida por su bearer propio aunque verify_jwt=false. Preparar y autorizar un job separado por minuto con secreto protegido; no editar `cubica-order-emails` ni otros jobs. Validar autenticación del worker, observabilidad y suplencia manual. Nunca ejecutar trabajadores en pruebas sin autorización de envío.
 4. Desplegar `withdrawal` con verify_jwt=false (público por diseño), CORS exacto y comprobación de IP confiable. La RPC de inserción sigue inaccesible directamente a anon/authenticated. Desde este momento el endpoint puede recibir solicitudes aunque no exista el enlace en la portada: debe estar preparada la atención y entrega de correo. La migración y la cola deben instalarse primero.
 5. Prueba integral autorizada con casillas propias: Auth AAL1/AAL2 y PostgREST real, recepción sin cuenta, código/fecha, verificación, identidad diferente, idempotencia y caída controlada sin tocar colas comerciales. Comprobar aceptación/entrega y que no se filtran datos por logs ni tracking de enlaces. No declarar estas pruebas aprobadas a partir de dobles locales.
-6. Solo después de aprobar los puntos anteriores y los textos, autorizar Ready y merge commit del PR. Pages usa main/(root), por lo que el merge publica automáticamente. Antes del merge revisar nuevamente esa configuración y ausencia de integraciones nuevas. No activar full. Comprobar las versiones de cada recurso de index y arrepentimiento.html, incluyendo los scripts de coordinación, recepción externa y administración con `withdrawal2`; los recursos de checkout/refunds conservan sus versiones.
+6. Solo después de aprobar los puntos anteriores y los textos, autorizar Ready y merge commit del PR. Pages usa main/(root), por lo que el merge publica automáticamente. Antes del merge revisar nuevamente esa configuración y ausencia de integraciones nuevas. No activar full. Comprobar las versiones de cada recurso de index y arrepentimiento.html, incluyendo los scripts de coordinación y recepción externa con `withdrawal2` y el panel administrativo con `withdrawal3`; los recursos de checkout/refunds conservan sus versiones.
 7. Lecturas posteriores: enlace primer ingreso/móvil y sobre bienvenida, mantenimiento cerrado, navegación catálogo/checkout, acceso AAL2 y cierre de sesión, recepción sin acceso a pedidos, 53 migraciones y conservación de datos previos. Cualquier solicitud de prueba o correo real requiere autorización específica y casillas controladas.
 
 ## Contingencia

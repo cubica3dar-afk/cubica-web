@@ -12,7 +12,7 @@ const job={id:'mail-qa',lease:'lease-qa',request_id:id,email:'person@example.inv
 test('frozen email template contains no token, order, private address or bank',()=>{const p=mailTemplate(job,{from:values.WITHDRAWAL_FROM,replyTo:values.WITHDRAWAL_REPLY_TO,internalTo:values.WITHDRAWAL_INTERNAL_TO});assert.match(p.text,/__WITHDRAWAL_VERIFY_LINK__/);assert.equal(p.to[0],job.email);assert.equal(mailTemplate({...job,kind:'internal'},{internalTo:'internal@example.invalid'}).to[0],'internal@example.invalid');});
 test('worker secret mandatory and missing commercial mail config never claims jobs',async()=>{let called=false;const h=mailHandler({env:()=>'',rpcClient:()=>{called=true;}});assert.equal((await h(new Request('https://qa.invalid',{method:'POST'}))).status,401);assert.equal(called,false);});
 test('provider outage preserves queue retry; token hydrated only for outbound email; stable key',async()=>{const calls=[],outbound=[];const h=mailHandler({env,rpcClient:()=>({rpc:async(n,a)=>{calls.push([n,a]);return {data:n==='withdrawal_mail_pending_status'?[]:n==='withdrawal_mail_claim'?[job]:n==='withdrawal_mail_prepare'?a.p_payload:null};}}),fetchImpl:async(u,o)=>{outbound.push([u,o]);throw Error('offline');}});const r=await h(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));assert.equal(r.status,200);assert.equal(outbound[0][1].headers['Idempotency-Key'],'withdrawal/mail-qa');assert.match(JSON.parse(outbound[0][1].body).text,/#id=.*&verify=[a-f0-9]{64}/);assert.equal(calls.at(-1)[1].p_provider,null);assert.equal(JSON.stringify(calls).includes('&verify='),false);});
-test('accepted provider message does not claim delivered; read-only provider polling records bounce',async()=>{const calls=[];const h=mailHandler({env,rpcClient:()=>({rpc:async(n,a)=>{calls.push([n,a]);return {data:n==='withdrawal_mail_pending_status'?[{id:'mail-qa',provider_id:'provider-qa'}]:n==='withdrawal_mail_claim'?[]:null};}}),fetchImpl:async()=>Response.json({last_event:'bounced'})});await h(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));assert.equal(calls.find(x=>x[0]==='withdrawal_mail_status')[1].p_status,'bounced');});
+test('accepted provider message does not claim delivered; read-only provider polling records bounce',async()=>{const calls=[];const h=mailHandler({env,rpcClient:()=>({rpc:async(n,a)=>{calls.push([n,a]);return {data:n==='withdrawal_mail_pending_status'?[{id:'mail-qa',provider_id:'provider-qa'}]:n==='withdrawal_mail_claim'?[]:null};}}),fetchImpl:async()=>Response.json({id:'provider-qa',last_event:'bounced'})});await h(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));assert.equal(calls.find(x=>x[0]==='withdrawal_mail_status')[1].p_status,'bounced');});
 
 test('tracking stays minimal after someone else verifies the mailbox', async () => {
  const data = {code:'ARR-SYNTHETIC',received_at:'2026-12-10T00:00:00Z',state:'closed',identity_verified:true,resolution:'internal test',order_id:'synthetic-order'};
@@ -25,14 +25,37 @@ test('tracking stays minimal after someone else verifies the mailbox', async () 
    assert.deepEqual(receipt,expected);
  }
 });
-test('provider opens and clicks do not count as confirmed delivery',async()=>{
- for(const event of ['sent','opened','clicked','delivery_delayed','delivered','bounced']){
-   const calls=[];
-   const rpcClient=()=>({rpc:async(n,a)=>{calls.push([n,a]);return {data:n==='withdrawal_mail_pending_status'?[{id:'m',provider_id:'p'}]:[]};}});
-   const handler=mailHandler({env,rpcClient,fetchImpl:async()=>Response.json({last_event:event})});
-   await handler(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));
-   const changes=calls.filter(([n])=>n==='withdrawal_mail_status');
-   assert.deepEqual(changes.map(([,a])=>a.p_status),['delivered','bounced'].includes(event)?[event]:[]);
+
+async function observe(fetchImpl) {
+ const calls=[];
+ const rpcClient=()=>({rpc:async(n,a)=>{
+  calls.push([n,a]);
+  return {data:n==='withdrawal_mail_pending_status'?[{id:'mail',provider_id:'provider-id'}]:[]};
+ }});
+ const handle=mailHandler({env,rpcClient,fetchImpl});
+ const result=await handle(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));
+ assert.equal(result.status,200);
+ assert.deepEqual(calls.map(([n])=>n),['withdrawal_mail_pending_status','withdrawal_mail_status','withdrawal_mail_claim']);
+ return calls[1][1];
+}
+test('polling forwards only the documented transport observation for the exact provider message',async()=>{
+ for(const event of ['queued','scheduled','sent','delivery_delayed','opened','clicked','delivered','complained','bounced','failed','suppressed','canceled']){
+  const payload=await observe(async(url,options)=>{
+   assert.equal(url,'https://api.resend.com/emails/provider-id');
+   assert.equal(options.method??'GET','GET');
+   return Response.json({id:'provider-id',last_event:event,created_at:'2026-01-01',text:'Synthetic private text'});
+  });
+  assert.deepEqual(payload,{p_id:'mail',p_provider:'provider-id',p_status:event});
+ }
+});
+test('unavailable or ambiguous GET never resends and never invents delivery or rejection',async()=>{
+ for(const failure of [
+  async()=>{throw Error('offline');},async()=>new Response('',{status:403}),
+  async()=>new Response('',{status:429}),async()=>new Response('',{status:503}),
+  async()=>new Response('{'),async()=>Response.json({id:'provider-id',last_event:'unknown'}),
+  async()=>Response.json({id:'other-message',last_event:'delivered'}),async()=>Response.json({})
+ ]){
+  assert.deepEqual(await observe(failure),{p_id:'mail',p_provider:'provider-id',p_status:'lookup_unavailable'});
  }
 });
 test('resolution text cannot interpolate a verification token',async()=>{
@@ -51,5 +74,43 @@ test('external intake receipts request an assisted reply and never send a web ve
   assert.deepEqual(receipt.to,[job.email]);
   assert.match(receipt.text,/respondé desde esta casilla/);
   assert.doesNotMatch(receipt.text,/__WITHDRAWAL_VERIFY_LINK__|verify=/);
+ }
+});
+
+test('lost database acknowledgement after provider acceptance never records a conflicting failure',async()=>{
+ const finishes=[];
+ const rpcClient=()=>({rpc:async(n,a)=>{
+  if(n==='withdrawal_mail_finish'){finishes.push(a);return {error:true};}
+  return {data:n==='withdrawal_mail_claim'?[job]:n==='withdrawal_mail_prepare'?a.p_payload:[]};
+ }});
+ const handler=mailHandler({env,rpcClient,fetchImpl:async()=>Response.json({id:'same-provider-id'})});
+ const result=await handler(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));
+ assert.equal(result.status,503);
+ assert.deepEqual(finishes,[{p_id:job.id,p_lease:job.lease,p_provider:'same-provider-id',p_error:null}]);
+});
+test('permanent rejection calls for review; ambiguous sends retain their original identity',async()=>{
+ for(const [reply,expected] of [
+  [()=>Response.json({name:'invalid_api_key'},{status:403}),'provider_rejected'],
+  [()=>Response.json({name:'invalid_idempotent_request'},{status:409}),'provider_conflict'],
+  [()=>Response.json({},{status:408}),'provider_or_transport_unconfirmed'],
+  [()=>Response.json({name:'concurrent_idempotent_requests'},{status:409}),'provider_or_transport_unconfirmed'],
+  [()=>Response.json({},{status:429}),'provider_or_transport_unconfirmed'],
+  [()=>Response.json({},{status:500}),'provider_or_transport_unconfirmed'],
+  [()=>Response.json({}),'provider_or_transport_unconfirmed']
+ ]){
+  const finishes=[],sends=[];
+  const rpcClient=()=>({rpc:async(n,a)=>{
+   if(n==='withdrawal_mail_finish')finishes.push(a);
+   return {data:n==='withdrawal_mail_claim'?[job]:n==='withdrawal_mail_prepare'?a.p_payload:[]};
+  }});
+  const handler=mailHandler({env,rpcClient,fetchImpl:async(url,options)=>{
+   sends.push({key:options.headers['Idempotency-Key'],body:JSON.parse(options.body)});
+   return reply();
+  }});
+  await handler(new Request('https://qa.invalid',{method:'POST',headers:{authorization:'Bearer '+values.WITHDRAWAL_WORKER_SECRET}}));
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].key,'withdrawal/'+job.id);
+  assert.deepEqual(Object.keys(sends[0].body).sort(),['from','reply_to','subject','text','to']);
+  assert.deepEqual(finishes,[{p_id:job.id,p_lease:job.lease,p_provider:null,p_error:expected}]);
  }
 });

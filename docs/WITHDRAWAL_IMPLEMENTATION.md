@@ -73,14 +73,22 @@ Al incorporar un correo u otro canal autorizado, el administrador registra fecha
 
 Dos pestañas coordinan la reserva del identificador antes de enviar. La conciliación administrativa usa el identificador original tras una respuesta incierta. Quitar el acceso local descarta la constancia y las respuestas pendientes en ese perfil. Alguien que ya haya copiado la credencial conserva acceso a la constancia mínima. Si el navegador impide coordinar el almacenamiento, el correo alternativo sigue disponible desde la página.
 
+## Seguimiento de compromisos y evidencia
+
+El filtro «Requieren atención» incluye expedientes cerrados con medidas documentadas pendientes, una restitución coordinada o una obligación activa vinculada del PR14 con saldo por devolver. El saldo se consulta en la proyección financiera del pedido. Si varias obligaciones corresponden al mismo pedido, revisar su imputación en el libro del PR14. Una misma devolución puede aparecer como compromiso documentado y como señal financiera. El panel muestra esas señales por separado. La decisión justificada de que no corresponde otra acción material se distingue del expediente sin evaluar.
+
+Las primeras 24 horas se evalúan con la comunicación del código y la adopción de medidas. Registrar el cumplimiento de una medida deja las demás pendientes. Administración indica la fecha efectiva del hecho en la zona horaria mostrada por el formulario. La base asigna la fecha inmutable de incorporación. Una corrección requiere administrador AAL2, evidencia, motivo, versión e identidad de operación. Agrega una fila vinculada al registro original. La proyección utiliza la última corrección válida. PostgreSQL rechaza fechas futuras, anteriores a la recepción y secuencias incompatibles entre una medida y su cumplimiento o entre coordinación y recepción física.
+
+En correo se usa la consulta por identificador del mensaje. Solo se guarda la categoría de evento o de incidencia necesaria. El último evento puede ocultar eventos intermedios. La entrega acredita recepción por el servidor destinatario; una apertura o clic no demuestra lectura personal. Una queja posterior requiere revisión y un rebote posterior sigue visible incluso en un caso cerrado. Un fallo de consulta conserva la evidencia anterior. Si se pierde la respuesta de envío, el mismo sobre y la misma clave protegen los reintentos dentro de la ventana prevista. Tras el límite se deriva a revisión manual. Antes de cualquier envío real se verifican las dos opciones de tracking desactivadas en el dominio. [Consulta del mensaje](https://resend.com/docs/api-reference/emails/retrieve-email) · [Estados del proveedor](https://resend.com/docs/dashboard/emails/manage-emails) · [Privacidad del dominio](https://resend.com/docs/dashboard/domains/tracking) · [Idempotencia](https://resend.com/docs/dashboard/emails/idempotency-keys).
+
 ## Evidencia aislada
 
 | Comprobación | Resultado | Naturaleza |
 |---|---:|---|
-| `withdrawal-postgres17.test.mjs` | 45 casos | PostgreSQL 17.12 real, conexiones independientes, roles y claims sintéticos |
+| `withdrawal-postgres17.test.mjs` | 55 casos | PostgreSQL 17.12 real, conexiones independientes, roles y claims sintéticos |
 | `withdrawal-upgrade.test.mjs` | 19 casos | Esquema histórico local con PR14, rollback de DDL+historial y conservación de filas sintéticas |
-| `withdrawal-edge.test.mjs` | 14 casos | Handlers reales, RPC y proveedor simulados |
-| `withdrawal-browser.test.mjs` | 15 grupos | Chrome headless real, 1280 y 390 px, frontend real, RPC sintéticas, red externa bloqueada |
+| `withdrawal-edge.test.mjs` | 17 casos | Handlers reales, RPC y proveedor simulados |
+| `withdrawal-browser.test.mjs` | 16 grupos | Chrome headless real, 1280 y 390 px, frontend real, RPC sintéticas, red externa bloqueada |
 | Recepción externa en la interfaz | 3 casos | DOM y RPC sintéticos, incluido cierre de sesión con respuesta demorada |
 | Workers de correo comerciales | 25 casos | HTTP/Resend simulado, sin envíos |
 | `pnpm run test:checkout` | 154 casos + comprobación MFA | Regresiones existentes locales |
@@ -89,7 +97,7 @@ Dos pestañas coordinan la reserva del identificador antes de enviar. La concili
 
 Los casos nuevos comprueban recepción sin pedido, tokens inválidos/vencidos/reutilizados, correo distinto, permisos/RLS/AAL, versiones, respuestas perdidas, dos conexiones simultáneas, conciliación bloqueante, rollback por fallo de auditoría, enlaces financieros sin mutaciones, correo caído, alertas, limitación y expiración antispam. Browser cubre doble clic, recarga, selección concurrente, cancelación sin RPC, cierre de sesión y privacidad del DOM. No se repitieron los módulos de Etapa C ajenos al cambio.
 
-Los resultados de esta revisión están en `outputs/withdrawal-review-final.log` y `outputs/withdrawal-review-browser-final.log`. El informe de Chrome y sus capturas sintéticas están en `outputs/withdrawal-browser-uEp8ET/`. Las regresiones de correo, checkout, reintegros y sesiones se registraron en `outputs/withdrawal-review-0.log` a `outputs/withdrawal-review-4.log`. Estos archivos quedan fuera de Git. Para reproducir los casos del módulo, ejecutar `pnpm run test:withdrawal` y `pnpm run test:withdrawal-browser`.
+Los resultados de la suite final están en `outputs/withdrawal-evidence-suite.log` y `outputs/withdrawal-evidence-browser.log`. Las pruebas de checkout, reintegros y sesiones de la revisión anterior se conservan como antecedente. Las regresiones de correo, checkout, reintegros y sesiones se registraron en `outputs/withdrawal-review-0.log` a `outputs/withdrawal-review-4.log`. Estos archivos quedan fuera de Git. Para reproducir los casos del módulo, ejecutar `pnpm run test:withdrawal` y `pnpm run test:withdrawal-browser`.
 
 No se verificaron Auth/PostgREST/Edge desplegados, envío real, reputación del remitente, recepción en casillas, headers IP reales, lector de pantalla ni un sistema Supabase integral. PostgreSQL real no equivale a Supabase productivo; las pruebas locales no son checks de GitHub.
 
@@ -101,4 +109,4 @@ No se verificaron Auth/PostgREST/Edge desplegados, envío real, reputación del 
 4. Validar en servicios reales los puntos descritos y los permisos sin usar datos de clientes. Revisar también privacidad del proveedor, no añadir seguimiento de aperturas/clics a los enlaces de verificación.
 5. Sin nuevo contrato ni infraestructura adquirida. Consume llamadas Edge, almacenamiento PostgreSQL y cupo de correo del proveedor existente. Volumen, cuotas y eventuales costes dependen del plan real; no se verificaron ni contrataron ampliaciones. Dos mensajes iniciales más resolución y, si corresponde, alerta; consultas de entrega periódicas.
 
-Ver `WITHDRAWAL_DEPLOYMENT.md` y `WITHDRAWAL_LEGAL_DRAFT.md`. El Draft está preparado para revisión de código, no para merge o despliegue inmediato.
+Ver [la validación integral pendiente](WITHDRAWAL_INTEGRATION_QA.md), `WITHDRAWAL_DEPLOYMENT.md` y `WITHDRAWAL_LEGAL_DRAFT.md`. El Draft está preparado para revisión de código, no para merge o despliegue inmediato.

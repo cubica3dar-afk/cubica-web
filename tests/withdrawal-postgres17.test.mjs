@@ -1,3 +1,4 @@
+import { testWithdrawalEvidence } from './withdrawal-evidence-cases.mjs';
 import { testExternalIntake } from './withdrawal-intake-cases.mjs';
 import fs from 'node:fs';import assert from 'node:assert/strict';import path from 'node:path';import net from 'node:net';import {randomBytes,randomUUID,createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';import pg from 'pg';
 const root=process.cwd(),bin=path.join(root,'outputs/pg17-qa/pgsql/bin'),run=fs.mkdtempSync(path.join(root,'outputs/pg17-qa/withdrawal-')),data=path.join(run,'data'),password=randomBytes(32).toString('hex');
@@ -12,10 +13,12 @@ try{
  create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('qa.uid',true),'')::uuid$$;
  create function auth.jwt() returns jsonb language sql stable as $$select jsonb_build_object('aal',current_setting('qa.aal',true))$$;
  create function private.is_admin() returns boolean language sql stable as $$select current_setting('qa.admin',true)='true'$$;
- create table public.orders(id uuid primary key,customer_email text,status text,total numeric,stock integer);
- create table private.checkout_financial_movements(id uuid primary key,order_id uuid references public.orders,amount numeric);
+ create table public.orders(id uuid primary key,customer_email text,status text,total numeric,stock integer,origin text default 'store');
+ create table private.checkout_financial_movements(id uuid primary key,order_id uuid references public.orders,amount numeric,
+   kind text default 'received', reverses uuid, replaces uuid, recorded_at timestamptz default clock_timestamp(), occurred_at timestamptz default clock_timestamp());
+ create table private.order_commercial(order_id uuid primary key references public.orders,products_total numeric,products_credited numeric,uber_credited numeric default 0,uber_quote numeric);
  `);
- const refunds=fs.readFileSync('supabase/migrations/20261208013610_checkout_administrative_refunds.sql','utf8');for(const n of ['financial_admin','immutable_financial_movement']){const start=refunds.indexOf('create function private.'+n+'(');await db.query(refunds.slice(start,refunds.indexOf('$$;',start)+3));}
+ const refunds=fs.readFileSync('supabase/migrations/20261208013610_checkout_administrative_refunds.sql','utf8');for(const n of ['financial_admin','immutable_financial_movement','checkout_financial_summary']){const start=refunds.indexOf('create function private.'+n+'(');await db.query(refunds.slice(start,refunds.indexOf('$$;',start)+3));}
  await db.query(fs.readFileSync('supabase/migrations/20261212180728_public_withdrawal.sql','utf8'));
  const auth=async(c,role='qa',aal='aal2',isAdmin=true)=>{await c.query('reset role');await c.query("select set_config('qa.uid',$1,false),set_config('qa.aal',$2,false),set_config('qa.admin',$3,false)",[admin,aal,String(isAdmin)]);if(role!=='qa')await c.query('set role '+role);};await auth(db);
  const receive=async(c,id=randomUUID(),email='synthetic@example.invalid',ip=randomUUID())=>scalar(c,'select public.withdrawal_receive($1,$2,$3,$4,$5,$6,$7,$8) v',[id,hash('access:'+id),hash('verify:'+id),email,'','',hash(ip),hash(email+ip)]);
@@ -47,11 +50,12 @@ try{
    await db.query("update private.withdrawal_mail set status='pending',next_at=clock_timestamp()-interval '1 day',first_attempt=clock_timestamp()-interval '21 hours' where request_id=$1 and kind='receipt'",[old]);
    await scalar(db,'select public.withdrawal_mail_claim() v');
    assert.equal(await scalar(db,"select status v from private.withdrawal_mail where request_id=$1 and kind='receipt'",[old]),'manual');
-   // The later manual-failure alert is independent of the original deadline alarm.
+   // The worker cannot prove rejection after exhausting the idempotency window.
    await scalar(db,'select public.withdrawal_mail_claim() v');
    await scalar(db,'select public.withdrawal_mail_claim() v');
    const rows=await db.query("select revision from private.withdrawal_mail where request_id=$1 and kind='alert' order by revision",[old]);
-   assert.deepEqual(rows.rows.map(row=>row.revision),[1,2]);
+   assert.deepEqual(rows.rows.map(row=>row.revision),[1]);
+   const {followup}=await detail(old);assert.equal(followup.send_unconfirmed,true);assert.equal(followup.failed_code,false);
  });
  await test('provider accepted differs from delivered and bounce audit',async()=>{const m=(await db.query("select id,lease from private.withdrawal_mail where status='leased' limit 1")).rows[0];await db.query('select public.withdrawal_mail_finish($1,$2,$3,null)',[m.id,m.lease,'synthetic-provider']);await db.query("select public.withdrawal_mail_status($1,'synthetic-provider','bounced')",[m.id]);assert.equal(await scalar(db,'select status v from private.withdrawal_mail where id=$1',[m.id]),'bounced');});
  await test('rate limits stop mail abuse with no partial receipt',async()=>{const ip=randomUUID();for(let i=0;i<3;i++)await receive(db,randomUUID(),'rate@example.invalid',ip);await assert.rejects(receive(db,randomUUID(),'rate@example.invalid',ip),/rate_limited/);});
@@ -194,6 +198,7 @@ try{
    await scalar(db,'select public.withdrawal_mail_claim() v');
    assert.deepEqual(await alertRows(fresh),[2]);
  });
+ await testWithdrawalEvidence({db,test,assert,auth,lookup,verify,detail,action,scalar,connect,randomUUID,agedRequest,manage,setProvider,providerUpdate,mailFor});
  await testExternalIntake({db,test,assert,auth,receive,verify,detail,action,scalar,connect,randomUUID,admin});
  console.log('WITHDRAWAL POSTGRES PASS '+count+' '+run);fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({passed:count,synthetic:true,independentConnections:true}));
 }finally{await Promise.all(clients.map(c=>c.end()));if(started)exe('pg_ctl',['-D',data,'-m','fast','-w','stop']);}

@@ -16,7 +16,11 @@ create table private.withdrawal_requests(
 create table private.withdrawal_history(
  id uuid primary key default gen_random_uuid(), request_id uuid not null references private.withdrawal_requests,
  at timestamptz not null default clock_timestamp(), actor uuid, action text not null, details jsonb not null default '{}',
- operation_id uuid unique, payload_hash text
+ operation_id uuid unique, payload_hash text,
+ effective_at timestamptz check(isfinite(effective_at) and effective_at<=at),
+ corrects_evidence_id uuid references private.withdrawal_history(id),
+ measure_id uuid references private.withdrawal_history(id), action_version integer,
+ material_required boolean, unique(request_id,action_version)
 );
 create table private.withdrawal_financial_links(
  sequence_no bigint generated always as identity primary key,
@@ -38,9 +42,10 @@ create table private.withdrawal_mail(
  id uuid primary key default gen_random_uuid(), request_id uuid not null references private.withdrawal_requests,
  kind text not null check(kind in ('receipt','internal','resolution','alert')), revision integer not null default 1,
  public_text text not null default '', created_at timestamptz not null default clock_timestamp(),
- status text not null default 'pending' check(status in ('pending','leased','accepted','manual','delivered','bounced')),
+ status text not null default 'pending' check(status in ('pending','leased','accepted','manual','delivered','bounced','failed','suppressed','canceled')),
  attempts integer not null default 0, next_at timestamptz not null default clock_timestamp(),
  first_attempt timestamptz, delivery_observed_at timestamptz, lease uuid, lease_until timestamptz, provider_id text unique,
+ provider_event text, tracking_issue text,
  payload jsonb, last_error text, unique(request_id,kind,revision)
 );
 create table private.withdrawal_limits(key text not null, bucket timestamptz not null, n integer not null, primary key(key,bucket));
@@ -116,6 +121,27 @@ declare r private.withdrawal_requests;begin
  update private.withdrawal_requests set verified_at=clock_timestamp(),version=version+1 where id=p_id returning * into r;
  insert into private.withdrawal_history(request_id,action) values(p_id,'email_verified');return private.withdrawal_public(r)||jsonb_build_object('identity_verified',true);
 end $$;
+-- Corrections append a row. The original is the stable identity and each
+-- corrected snapshot is ordered by the serialized case version, not wall-clock time.
+create index withdrawal_evidence_corrections on private.withdrawal_history(corrects_evidence_id,action_version desc)
+ where corrects_evidence_id is not null;
+create unique index withdrawal_measure_fulfilled_once on private.withdrawal_history(measure_id)
+ where action='record_fulfillment';
+create function private.withdrawal_current_evidence(p_id uuid)
+returns table(id uuid, action text, effective_at timestamptz, recorded_at timestamptz,
+ corrected_at timestamptz, measure_id uuid, material_required boolean, evidence text,
+ purpose text, resolution_version text, return_status text, action_version integer)
+language sql stable set search_path='' as $$
+ select e.id,e.action,coalesce(c.effective_at,e.effective_at),e.at,c.at,e.measure_id,
+        coalesce(c.material_required,e.material_required),
+        coalesce(c.details->>'evidence',e.details->>'evidence',e.details->>'reason'),e.details->>'purpose',e.details->>'resolution_version',e.details->>'return_status',e.action_version
+ from private.withdrawal_history e left join lateral (
+   select h.effective_at,h.at,h.material_required,h.details from private.withdrawal_history h
+   where h.corrects_evidence_id=e.id order by h.action_version desc limit 1
+ ) c on true
+ where e.request_id=p_id and e.action in ('record_measures','record_fulfillment','manual_communication','return');
+$$;
+revoke all on function private.withdrawal_current_evidence(uuid) from public,anon,authenticated,service_role;
 -- Administrative evidence is independent of the workflow state. Only receipt
 -- communication and concrete measures are measured against the initial 24h.
 create function private.withdrawal_followup(r private.withdrawal_requests)
@@ -126,30 +152,56 @@ returns jsonb language sql stable set search_path='' as $$
    select * from private.withdrawal_mail where request_id=r.id and kind='receipt' order by revision desc limit 1
  ), resolution as (
    select * from private.withdrawal_mail where request_id=r.id and kind='resolution' order by revision desc limit 1
+ ), active_evidence as materialized (
+   select * from private.withdrawal_current_evidence(r.id)
  ), history as (
-   select min(at) filter (where action='manual_communication' and details->>'purpose'='receipt') as alt_code,
-          min(at) filter (where action='manual_communication' and details->>'purpose'='resolution'
-                          and details->>'resolution_version'=(select revision::text from resolution)) as alt_resolution,
-          min(at) filter (where action='record_measures') as measures,
-          min(at) filter (where action='record_fulfillment') as fulfilled
-     from private.withdrawal_history where request_id=r.id
+   select min(effective_at) filter (where action='manual_communication' and purpose='receipt') as alt_code,
+          min(effective_at) filter (where action='manual_communication' and purpose='resolution'
+                          and resolution_version=(select revision::text from resolution)) as alt_resolution,
+          min(effective_at) filter (where action in ('record_measures','return')) as measures,
+          count(*) filter (where action='record_measures' and not material_required)>0 as no_further_work,
+          max(effective_at) filter (where action='record_fulfillment') as fulfilled,
+          coalesce(array_agg(id order by id) filter (where action='record_measures' and material_required
+              and not exists(select 1 from active_evidence f where f.measure_id=e.id)),array[]::uuid[]) as pending_ids
+     from active_evidence e
+ ), linked_work as (
+   select r.return_status='coordinated' as return_pending,
+     case when exists(select 1 from private.withdrawal_active_links(r.id) l
+       join private.checkout_financial_movements m on m.id=l.movement_id and m.kind='authorized'
+       where not exists(select 1 from private.checkout_financial_movements reversal where reversal.reverses=m.id))
+       then coalesce((private.checkout_financial_summary(r.order_id,false)->>'refund_due')::numeric>0,true)
+       else false end as refund_pending
  ), evidence as (
-   select due, measures, fulfilled, alt_code, alt_resolution,
+   select due, measures, fulfilled, alt_code, alt_resolution,pending_ids,return_pending,refund_pending,no_further_work,
+          cardinality(pending_ids)+return_pending::integer+refund_pending::integer as pending_count,
           receipt.status as receipt_status, resolution.status as resolution_status,
           least(alt_code, case when receipt.status='delivered' then receipt.delivery_observed_at end) as code_at,
-          coalesce(receipt.status in ('pending','leased') and receipt.last_error is not null,false) as receipt_uncertain,
-          coalesce(resolution.status in ('pending','leased') and resolution.last_error is not null,false) as resolution_uncertain,
-          coalesce(receipt.status in ('manual','bounced'),false) as failed_code,
-          coalesce(resolution.status in ('manual','bounced'),false) as failed_resolution,
+          coalesce((receipt.status in ('pending','leased') and receipt.last_error is not null) or (receipt.status='manual' and receipt.last_error in ('idempotency_window_exhausted','provider_conflict')),false) as receipt_uncertain,
+          coalesce((resolution.status in ('pending','leased') and resolution.last_error is not null) or (resolution.status='manual' and resolution.last_error in ('idempotency_window_exhausted','provider_conflict')),false) as resolution_uncertain,
+          coalesce(receipt.status in ('bounced','failed','suppressed','canceled') or (receipt.status='manual' and receipt.last_error='provider_rejected'),false) as failed_code,
+          coalesce(resolution.status in ('bounced','failed','suppressed','canceled') or (resolution.status='manual' and resolution.last_error='provider_rejected'),false) as failed_resolution,
+          (receipt.tracking_issue is not null or resolution.tracking_issue is not null
+           or receipt.provider_event is not distinct from 'complained' or resolution.provider_event is not distinct from 'complained') as provider_attention,
           (resolution.id is not null or r.state in ('resolved','closed')) as resolution_required
-     from deadline cross join history left join receipt on true left join resolution on true
+     from deadline cross join history cross join linked_work left join receipt on true left join resolution on true
  ), obligations as (
    select *, (code_at is null or measures is null) as initial_pending,
           (resolution_required and alt_resolution is null and resolution_status is distinct from 'delivered') as resolution_pending
      from evidence
+ ), attention as (
+   select *, ((failed_code or receipt_uncertain) and alt_code is null)
+      or ((failed_resolution or resolution_uncertain) and alt_resolution is null)
+      or ((initial_pending or resolution_pending) and statement_timestamp()>=due-interval '6 hours') as communication_attention
+     from obligations
  )
  select jsonb_build_object(
-   'deadline_at',due, 'measures_at',measures, 'fulfilled_at',fulfilled,
+   'material_status',case when pending_count>0 then 'pending' when fulfilled is not null then 'fulfilled'
+                          when no_further_work then 'not_required' else 'unassessed' end,
+   'material_pending_count',pending_count,'pending_measure_ids',pending_ids,
+   'return_pending',return_pending,'refund_pending',refund_pending,
+   'communication_attention',communication_attention,'provider_attention',provider_attention,
+   'deadline_at',due, 'measures_at',measures,
+   'fulfilled_at',case when pending_count=0 then fulfilled end,'last_fulfillment_at',fulfilled,
    'alternative_code_at',alt_code, 'alternative_resolution_at',alt_resolution,
    'code_communication',case when alt_code is not null then 'alternative' else coalesce(receipt_status,'pending') end,
    'resolution_communication',case when alt_resolution is not null then 'alternative'
@@ -160,9 +212,9 @@ returns jsonb language sql stable set search_path='' as $$
    'overdue',statement_timestamp()>=due and initial_pending,
    'deadline_missed',statement_timestamp()>=due and
                      (initial_pending or code_at>due or measures>due),
-   'attention_needed',((failed_code or receipt_uncertain) and alt_code is null) or ((failed_resolution or resolution_uncertain) and alt_resolution is null)
-                      or ((initial_pending or resolution_pending) and statement_timestamp()>=due-interval '6 hours')
- ) from obligations;
+   'attention_needed',communication_attention or provider_attention or pending_count>0
+                      or (fulfilled is null and not no_further_work and (r.state in ('resolved','closed') or r.return_status='received_for_inspection'))
+ ) from attention;
 $$;
 revoke all on function private.withdrawal_followup(private.withdrawal_requests) from public,anon,authenticated,service_role;
 
@@ -182,6 +234,8 @@ create function public.admin_withdrawal_detail(p_id uuid) returns jsonb language
 begin perform private.financial_admin();return (
  select jsonb_build_object('request',to_jsonb(r)-array['access_hash','verify_hash','payload_hash'],
  'followup',private.withdrawal_followup(r),
+ 'current_evidence',coalesce((select jsonb_agg(to_jsonb(e) order by e.recorded_at,e.id)
+   from private.withdrawal_current_evidence(r.id) e),'[]'),
  'history',coalesce((select jsonb_agg(to_jsonb(h) order by at,id) from private.withdrawal_history h where request_id=r.id),'[]'),
  'mail',coalesce((select jsonb_agg(to_jsonb(m)-array['payload','lease'] order by created_at,id) from private.withdrawal_mail m where request_id=r.id),'[]'),
  'financial_links',coalesce((select jsonb_agg(movement_id) from private.withdrawal_active_links(r.id)),'[]'))
@@ -205,9 +259,11 @@ declare prior private.withdrawal_history;rid uuid;begin
 end $$;
 create function public.admin_withdrawal_action(p_id uuid,p_version integer,p_operation uuid,p_action text,p_data jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
 declare r private.withdrawal_requests; prior private.withdrawal_history; reason text; h text; oid uuid; mid uuid; linked_case uuid; canonical private.withdrawal_requests;
+ effective_time timestamptz; commitment uuid; correction uuid;
+ material boolean; current_evidence record; pending_ids uuid[];
 begin
  perform private.financial_admin();
- if p_operation is null or jsonb_typeof(p_data) is distinct from 'object' or octet_length(p_data::text)>14000 or (p_data-array['reason','canonical_code','order_id','identity_evidence','movement_id','public_text','evidence','return_status','email_confirmed','purpose'])<>'{}'::jsonb then raise exception 'invalid_action';end if;
+ if p_operation is null or jsonb_typeof(p_data) is distinct from 'object' or octet_length(p_data::text)>14000 or (p_data-array['reason','canonical_code','order_id','identity_evidence','movement_id','public_text','evidence','return_status','email_confirmed','purpose','effective_at','material_required','evidence_id','measure_id'])<>'{}'::jsonb then raise exception 'invalid_action';end if;
  reason:=btrim(p_data->>'reason');if reason is null or length(reason) not between 3 and 2000 then raise exception 'reason_required';end if;
  h:=encode(extensions.digest(jsonb_build_array(p_id,p_action,p_data)::text,'sha256'),'hex');
  perform pg_advisory_xact_lock(hashtextextended('withdrawal-admin:'||p_operation,0));
@@ -216,6 +272,23 @@ begin
  if found then if prior.request_id<>p_id or prior.payload_hash<>h then raise exception 'operation_conflict';end if;return public.admin_withdrawal_detail(p_id);end if;
  select * into r from private.withdrawal_requests where id=p_id for update;
  if not found or r.version is distinct from p_version then raise exception 'version_conflict' using errcode='40001';end if;
+ if (p_data ? 'effective_at' and p_action not in ('manual_communication','record_measures','record_fulfillment','correct_evidence','return'))
+ or (p_data ? 'material_required' and p_action not in ('record_measures','correct_evidence'))
+ or (p_data ? 'evidence_id' and p_action<>'correct_evidence')
+ or (p_data ? 'measure_id' and p_action<>'record_fulfillment') then raise exception 'invalid_evidence_fields'; end if;
+ if p_action in ('manual_communication','record_measures','record_fulfillment','correct_evidence','return') then
+   if p_data ? 'effective_at' then
+     if jsonb_typeof(p_data->'effective_at') is distinct from 'string'
+        or (p_data->>'effective_at') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+     then raise exception 'invalid_effective_at' using errcode='22023';end if;
+     effective_time:=(p_data->>'effective_at')::timestamptz;
+   elsif p_action='correct_evidence' then raise exception 'effective_at_required';
+   else effective_time:=clock_timestamp();end if;
+   if effective_time>clock_timestamp() or effective_time<private.withdrawal_first_received(r)
+   then raise exception 'invalid_effective_at' using errcode='22023';end if;
+   if p_data ? 'material_required' and jsonb_typeof(p_data->'material_required') is distinct from 'boolean'
+   then raise exception 'invalid_material_requirement';end if;
+ end if;
  if p_action='processing' and r.state='received' then
  update private.withdrawal_requests set state='processing' where id=p_id;
  elsif p_action='verify_assisted' and r.verified_at is null and r.state in ('received','processing') then
@@ -261,6 +334,8 @@ begin
  if linked_case is not null then raise exception 'movement_already_linked' using errcode='23505';end if;
  insert into private.withdrawal_financial_links(movement_id,request_id,actor) values(mid,p_id,auth.uid());
  elsif p_action='return' and r.order_id is not null and p_data->>'return_status' in ('coordinated','received_for_inspection') then
+ if exists(select 1 from private.withdrawal_current_evidence(p_id) step
+   where step.action='return' and step.effective_at>effective_time) then raise exception 'out_of_sequence_return_time';end if;
  update private.withdrawal_requests set return_status=p_data->>'return_status' where id=p_id;
  elsif p_action='resolve' and r.state in ('received','processing') then
  if r.verified_at is null or length(btrim(coalesce(p_data->>'public_text',''))) not between 3 and 2000 then raise exception 'identity_and_public_response_required';end if;
@@ -279,11 +354,42 @@ begin
  if p_data->>'purpose'='resolution' and r.state not in ('resolved','closed') then raise exception 'resolution_required';end if;
  elsif p_action in ('record_measures','record_fulfillment') then
  if length(btrim(coalesce(p_data->>'evidence',''))) not between 10 and 2000 then raise exception 'material_evidence_required';end if;
- if p_action='record_fulfillment' and not exists(select 1 from private.withdrawal_history where request_id=p_id and action='record_measures')
- then raise exception 'measures_required';end if;
+ if p_action='record_measures' then
+   material:=coalesce((p_data->>'material_required')::boolean,true);
+ else
+   select array_agg(e.id) into pending_ids from private.withdrawal_current_evidence(p_id) e
+    where e.action='record_measures' and e.material_required and not exists
+    (select 1 from private.withdrawal_history f where f.measure_id=e.id and f.action='record_fulfillment');
+   commitment:=(p_data->>'measure_id')::uuid;
+   if commitment is null and cardinality(pending_ids)=1 then commitment:=pending_ids[1];end if;
+   if commitment is null or not coalesce(commitment=any(pending_ids),false) then raise exception 'pending_measures_required';end if;
+   if effective_time < (select e.effective_at from private.withdrawal_current_evidence(p_id) e where e.id=commitment)
+   then raise exception 'fulfillment_precedes_measure';end if;
+ end if;
+ elsif p_action='correct_evidence' then
+   if (p_data-array['reason','evidence_id','effective_at','evidence','material_required'])<>'{}'::jsonb
+   then raise exception 'invalid_correction_fields';end if;
+   correction:=(p_data->>'evidence_id')::uuid;
+   select * into current_evidence from private.withdrawal_current_evidence(p_id) e where e.id=correction;
+   if not found or length(btrim(coalesce(p_data->>'evidence',''))) not between 10 and 2000
+   then raise exception 'original_evidence_required';end if;
+   if p_data ? 'material_required' and current_evidence.action<>'record_measures'
+   then raise exception 'invalid_material_requirement';end if;
+   if current_evidence.action='return' and exists(select 1 from private.withdrawal_current_evidence(p_id) step
+     where step.action='return' and ((step.action_version<current_evidence.action_version and step.effective_at>effective_time)
+       or (step.action_version>current_evidence.action_version and step.effective_at<effective_time)))
+   then raise exception 'out_of_sequence_return_time';end if;
+   material:=coalesce((p_data->>'material_required')::boolean,current_evidence.material_required);
+   if current_evidence.action='record_measures' and exists(select 1 from private.withdrawal_current_evidence(p_id) f
+       where f.measure_id=correction and (not material or effective_time>f.effective_at))
+   then raise exception 'correction_conflicts_with_fulfillment';end if;
+   if current_evidence.action='record_fulfillment' and effective_time <
+      (select e.effective_at from private.withdrawal_current_evidence(p_id) e where e.id=current_evidence.measure_id)
+   then raise exception 'fulfillment_precedes_measure';end if;
  else raise exception 'invalid_transition';end if;
  update private.withdrawal_requests set version=version+1 where id=p_id;
- insert into private.withdrawal_history(request_id,actor,action,details,operation_id,payload_hash) values(p_id,auth.uid(),p_action,p_data||jsonb_build_object('resolution_version',(select max(revision) from private.withdrawal_mail where request_id=p_id and kind='resolution')),p_operation,h);
+ insert into private.withdrawal_history(request_id,actor,action,effective_at,measure_id,corrects_evidence_id,material_required,action_version,details,operation_id,payload_hash)
+ values(p_id,auth.uid(),p_action,effective_time,commitment,correction,material,r.version+1,p_data||jsonb_build_object('resolution_version',(select max(revision) from private.withdrawal_mail where request_id=p_id and kind='resolution')),p_operation,h);
  return public.admin_withdrawal_detail(p_id);
 end $$;
 -- Email work is a separate lease-based queue; no commercial queues or cron changed.
@@ -296,7 +402,7 @@ declare m private.withdrawal_mail; jobs jsonb:='[]'; r private.withdrawal_reques
  from private.withdrawal_requests req
  cross join lateral (select private.withdrawal_followup(req) as f offset 0) evidence
  cross join lateral (values
-   (1,(f->>'attention_needed')::boolean and clock_timestamp()>=(f->>'deadline_at')::timestamptz-interval '6 hours'),
+   (1,(f->>'communication_attention')::boolean and clock_timestamp()>=(f->>'deadline_at')::timestamptz-interval '6 hours'),
    (2,(f->>'failed_code')::boolean and f->>'alternative_code_at' is null),
    (3,(f->>'failed_resolution')::boolean and f->>'alternative_resolution_at' is null)
  ) as alert(revision,required)
@@ -318,7 +424,7 @@ declare m private.withdrawal_mail;begin
 end $$;
 create function public.withdrawal_mail_finish(p_id uuid,p_lease uuid,p_provider text,p_error text) returns void language plpgsql security definer set search_path='' as $$
 begin
- update private.withdrawal_mail set status=case when p_provider is not null then 'accepted' else 'pending' end,provider_id=p_provider,last_error=left(p_error,80),next_at=clock_timestamp()+interval '10 minutes',lease_until=null,lease=null where id=p_id and lease=p_lease and status='leased';
+ update private.withdrawal_mail set status=case when p_provider is not null then 'accepted' when p_error in ('provider_rejected','provider_conflict') then 'manual' else 'pending' end,provider_id=p_provider,last_error=left(p_error,80),next_at=clock_timestamp()+interval '10 minutes',lease_until=null,lease=null where id=p_id and lease=p_lease and status='leased';
  if not found then raise exception 'lease_lost';end if;
 end $$;
 create function public.withdrawal_mail_pending_status() returns jsonb language sql security definer set search_path='' as $$
@@ -327,13 +433,43 @@ create function public.withdrawal_mail_pending_status() returns jsonb language s
  select coalesce(jsonb_agg(x),'[]') from scheduled x;
 $$;
 create function public.withdrawal_mail_status(p_id uuid,p_provider text,p_status text) returns void language plpgsql security definer set search_path='' as $$
-declare rid uuid;begin
- if p_status not in ('delivered','bounced') then raise exception 'invalid_status';end if;
- update private.withdrawal_mail set status=p_status,
-   delivery_observed_at=case when p_status='delivered' then clock_timestamp() else delivery_observed_at end
- where id=p_id and provider_id=p_provider and (status='accepted' or (status='delivered' and p_status='bounced'))
- returning request_id into rid;
- if found then insert into private.withdrawal_history(request_id,action,details) values(rid,'provider_'||p_status,jsonb_build_object('mail_id',p_id));end if;
+declare
+ m private.withdrawal_mail;
+ next_status text; next_event text; issue text; observation text;
+begin
+ if p_status is null or p_status not in ('queued','scheduled','sent','delivery_delayed','delivered','complained',
+    'opened','clicked','suppressed','canceled','bounced','failed','lookup_unavailable') then
+  raise exception 'invalid_status';
+ end if;
+ select * into m from private.withdrawal_mail
+ where id=p_id and provider_id=p_provider and status in ('accepted','delivered') for update;
+ if not found then return; end if;
+
+ next_status:=m.status;
+ next_event:=m.provider_event;
+ if p_status='lookup_unavailable' then
+  issue:='lookup_unavailable';
+ elsif p_status in ('bounced','failed','suppressed','canceled') then
+  next_status:=p_status; next_event:=p_status;
+ elsif p_status in ('delivered','complained') then
+  -- Resend defines a complaint as delivery to the mail server followed by a spam report.
+  next_status:='delivered';
+  if next_event is distinct from 'complained' then next_event:=p_status; end if;
+ elsif p_status in ('clicked','opened') then
+  -- Engagement is neither a delivery timestamp nor evidence of human reading.
+  -- Do not retain whether a particular recipient opened or clicked.
+  if next_status='accepted' then issue:='delivery_not_observed'; end if;
+ elsif next_status='accepted' then
+  next_event:=p_status;
+ end if;
+
+ if (next_status,next_event,issue) is not distinct from (m.status,m.provider_event,m.tracking_issue) then return; end if;
+ update private.withdrawal_mail set status=next_status,provider_event=next_event,tracking_issue=issue,
+  delivery_observed_at=case when next_status='delivered' then coalesce(delivery_observed_at,clock_timestamp()) else delivery_observed_at end
+ where id=m.id;
+ observation:=coalesce(issue,next_event,'tracking_restored');
+ insert into private.withdrawal_history(request_id,action,details)
+ values(m.request_id,'provider_'||observation,jsonb_build_object('mail_id',m.id,'status',next_status));
 end $$;
 -- References supplied by the authorized mailbox/channel identify the external message
 -- independently from browser UUIDs. Do not derive uniqueness from email or order alone.
