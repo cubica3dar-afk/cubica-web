@@ -168,6 +168,135 @@ export async function testWithdrawalEvidence({db,test,assert,auth,lookup,verify,
     assert.equal(await scalar(db,'select stock v from public.orders where id=$1',[order]),0);
   });
 
+  // Only the fixture seeds synthetic movements. Read the real PR14 projection after each change.
+  async function storeOrder(status='Entregado',credited=1000) {
+    const order=randomUUID();
+    await db.query("insert into public.orders values($1,'followup@example.invalid',$2,1000,0)",[order,status]);
+    await db.query("insert into private.order_commercial(order_id,products_total,products_credited) values($1,1000,$2)",[order,credited]);
+    return order;
+  }
+
+  async function attachClosedCase(order) {
+    const id=await closedCase();
+    await manage(id,'record_measures',{...proof,material_required:false,effective_at:at(60)});
+    await manage(id,'link_order',{order_id:order});
+    return id;
+  }
+
+  async function movement(order,kind,amount,reverses=null) {
+    const id=randomUUID();
+    await db.query('insert into private.checkout_financial_movements(id,order_id,kind,amount,reverses) values($1,$2,$3,$4,$5)',
+      [id,order,kind,amount,reverses]);
+    return id;
+  }
+
+  async function checkBalance(id,due,casePending=false) {
+    const {request,followup}=await detail(id);
+    const balance=await scalar(db,"select private.checkout_financial_summary($1,false)->>'refund_due' v",[request.order_id]);
+    assert.equal(Number(balance),due);
+    assert.equal(request.state,'closed');
+    assert.equal(await attentionIncludes(id),due>0,'attention must reflect the current order balance');
+    assert.equal(followup.order_refund_pending,due>0);
+    assert.equal(followup.refund_pending,casePending);
+    assert.equal(followup.material_pending_count,casePending?1:0);
+    assert.equal(followup.material_status,casePending?'pending':'not_required');
+    assert.equal(followup.deadline_missed,false);
+    assert.deepEqual(Object.keys(await lookup(db,id)).sort(),['code','received_at','state']);
+  }
+
+  await test('excess without authorization stays visible through partial and total refunds',async()=>{
+    const order=await storeOrder();
+    await movement(order,'received',200);
+    const id=await attachClosedCase(order);
+    await checkBalance(id,200);
+    await movement(order,'refunded',80);
+    await checkBalance(id,120);
+    await movement(order,'refunded',120);
+    await checkBalance(id,0);
+  });
+
+  await test('late transfer on a canceled order re-enters attention without changing a closed case',async()=>{
+    const order=await storeOrder('Cancelado',0);
+    const id=await attachClosedCase(order);
+    const before=await detail(id);
+    await checkBalance(id,0);
+    await movement(order,'received',500);
+    await checkBalance(id,500);
+    await movement(order,'refunded',500);
+    await checkBalance(id,0);
+    const after=await detail(id);
+    assert.deepEqual(after.history,before.history);
+    assert.deepEqual(after.request,before.request);
+    assert.equal(await scalar(db,'select stock v from public.orders where id=$1',[order]),0);
+  });
+
+  await test('compensated authorization cannot hide a new unlinked obligation or inherit its ownership',async()=>{
+    const order=await storeOrder();
+    const id=await attachClosedCase(order);
+    const first=await movement(order,'authorized',200);
+    await manage(id,'link_movement',{movement_id:first});
+    await checkBalance(id,200,true);
+    await movement(order,'compensation',200,first);
+    await checkBalance(id,0);
+    const second=await movement(order,'authorized',300);
+    await checkBalance(id,300);
+    await manage(id,'link_movement',{movement_id:second});
+    await checkBalance(id,300,true);
+    await movement(order,'refunded',100);
+    await checkBalance(id,200,true);
+    await movement(order,'refunded',200);
+    await checkBalance(id,0);
+  });
+
+  await test('two cases share a global warning without assigning the same refund to both',async()=>{
+    const order=await storeOrder();
+    const first=await attachClosedCase(order), second=await attachClosedCase(order);
+    const authorization=await movement(order,'authorized',150);
+    await manage(first,'link_movement',{movement_id:authorization});
+    await checkBalance(first,150,true);
+    await checkBalance(second,150);
+    const other=await movement(order,'authorized',100);
+    await manage(second,'link_movement',{movement_id:other});
+    await movement(order,'refunded',150);
+    // PR14 has no allocation of the outgoing transfer to a specific authorization.
+    await checkBalance(first,100);
+    await checkBalance(second,100);
+    await movement(order,'refunded',100);
+    await checkBalance(first,0);
+    await checkBalance(second,0);
+  });
+
+  await test('only an AAL2 administrator can read the order warning and unrelated cases stay clear',async()=>{
+    const order=await storeOrder();
+    await movement(order,'received',200);
+    const id=await attachClosedCase(order),other=await attachClosedCase(await storeOrder());
+    for(const [role,aal,isAdmin] of [['anon','aal1',false],['authenticated','aal1',true],['authenticated','aal2',false]]){
+      await auth(db,role,aal,isAdmin);
+      await assert.rejects(detail(id),e=>e.code==='42501');
+      await assert.rejects(scalar(db,"select public.admin_withdrawals('','attention',0) v"),e=>e.code==='42501');
+    }
+    await auth(db,'authenticated','aal2',true);
+    assert.equal((await detail(id)).followup.order_refund_pending,true);
+    assert.equal(await attentionIncludes(other),false);
+    await auth(db);
+    const otherKey=await scalar(db,'select access_hash v from private.withdrawal_requests where id=$1',[other]);
+    await auth(db,'service_role');
+    assert.equal(await lookup(db,id,otherKey),null);
+    assert.deepEqual(Object.keys(await lookup(db,id)).sort(),['code','received_at','state']);
+    await auth(db);
+  });
+
+  await test('an order excess can remain after a linked authorization has been covered',async()=>{
+    const order=await storeOrder(), id=await attachClosedCase(order);
+    const authId=await movement(order,'authorized',200);
+    await manage(id,'link_movement',{movement_id:authId});
+    await movement(order,'received',50);
+    await movement(order,'refunded',200);
+    await checkBalance(id,50);
+    await movement(order,'refunded',50);
+    await checkBalance(id,0);
+  });
+
   await test('successive corrections retain the current material classification and cannot contradict an existing fulfillment',async()=>{
     const id=await agedRequest(72);
     const measure=await record(id,'record_measures',{...proof,material_required:true,effective_at:at(60)});

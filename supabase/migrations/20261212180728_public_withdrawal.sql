@@ -164,15 +164,29 @@ returns jsonb language sql stable set search_path='' as $$
           coalesce(array_agg(id order by id) filter (where action='record_measures' and material_required
               and not exists(select 1 from active_evidence f where f.measure_id=e.id)),array[]::uuid[]) as pending_ids
      from active_evidence e
+ ), order_finance as materialized (
+   -- PR14 owns the order balance, including cancellations, overpayments and reversals.
+   select case when r.order_id is not null then private.checkout_financial_summary(r.order_id,false) end as summary
  ), linked_work as (
    select r.return_status='coordinated' as return_pending,
-     case when exists(select 1 from private.withdrawal_active_links(r.id) l
-       join private.checkout_financial_movements m on m.id=l.movement_id and m.kind='authorized'
-       where not exists(select 1 from private.checkout_financial_movements reversal where reversal.reverses=m.id))
-       then coalesce((private.checkout_financial_summary(r.order_id,false)->>'refund_due')::numeric>0,true)
-       else false end as refund_pending
+          coalesce((summary->>'refund_due')::numeric>0,false) as order_refund_pending,
+          -- PR14 does not allocate outgoing transfers to individual authorizations.
+          -- Once money has been returned, only attribute a remaining balance when
+          -- all possible sources are authorizations linked to this specific case.
+          case when (summary->>'refund_due')::numeric>0 and (summary->>'authorized')::numeric>0
+                 and exists(select 1 from public.orders where id=r.order_id and status<>'Cancelado')
+            then coalesce((
+              select bool_or(l.movement_id is not null)
+                and ((summary->>'refunded')::numeric=0
+                     or ((summary->>'overpayment')::numeric=0 and bool_and(l.movement_id is not null)))
+              from jsonb_array_elements(summary->'movements') as entry(m)
+              left join private.withdrawal_active_links(r.id) l on l.movement_id=(m->>'id')::uuid
+              where m->>'kind'='authorized' and (m->>'effective')::boolean
+            ),false)
+            else false end as refund_pending
+   from order_finance
  ), evidence as (
-   select due, measures, fulfilled, alt_code, alt_resolution,pending_ids,return_pending,refund_pending,no_further_work,
+   select due, measures, fulfilled, alt_code, alt_resolution,pending_ids,return_pending,refund_pending,order_refund_pending,no_further_work,
           cardinality(pending_ids)+return_pending::integer+refund_pending::integer as pending_count,
           receipt.status as receipt_status, resolution.status as resolution_status,
           least(alt_code, case when receipt.status='delivered' then receipt.delivery_observed_at end) as code_at,
@@ -198,7 +212,7 @@ returns jsonb language sql stable set search_path='' as $$
    'material_status',case when pending_count>0 then 'pending' when fulfilled is not null then 'fulfilled'
                           when no_further_work then 'not_required' else 'unassessed' end,
    'material_pending_count',pending_count,'pending_measure_ids',pending_ids,
-   'return_pending',return_pending,'refund_pending',refund_pending,
+   'return_pending',return_pending,'refund_pending',refund_pending,'order_refund_pending',order_refund_pending,
    'communication_attention',communication_attention,'provider_attention',provider_attention,
    'deadline_at',due, 'measures_at',measures,
    'fulfilled_at',case when pending_count=0 then fulfilled end,'last_fulfillment_at',fulfilled,
@@ -212,7 +226,7 @@ returns jsonb language sql stable set search_path='' as $$
    'overdue',statement_timestamp()>=due and initial_pending,
    'deadline_missed',statement_timestamp()>=due and
                      (initial_pending or code_at>due or measures>due),
-   'attention_needed',communication_attention or provider_attention or pending_count>0
+   'attention_needed',communication_attention or provider_attention or pending_count>0 or order_refund_pending
                       or (fulfilled is null and not no_further_work and (r.state in ('resolved','closed') or r.return_status='received_for_inspection'))
  ) from attention;
 $$;

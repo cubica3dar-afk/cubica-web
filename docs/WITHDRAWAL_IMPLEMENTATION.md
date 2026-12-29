@@ -75,7 +75,11 @@ Dos pestañas coordinan la reserva del identificador antes de enviar. La concili
 
 ## Seguimiento de compromisos y evidencia
 
-El filtro «Requieren atención» incluye expedientes cerrados con medidas documentadas pendientes, una restitución coordinada o una obligación activa vinculada del PR14 con saldo por devolver. El saldo se consulta en la proyección financiera del pedido. Si varias obligaciones corresponden al mismo pedido, revisar su imputación en el libro del PR14. Una misma devolución puede aparecer como compromiso documentado y como señal financiera. El panel muestra esas señales por separado. La decisión justificada de que no corresponde otra acción material se distingue del expediente sin evaluar.
+El filtro «Requieren atención» incluye expedientes cerrados con medidas pendientes, una restitución coordinada o saldo por devolver en el pedido asociado. La decisión justificada de que no corresponde otra acción material se distingue del expediente sin evaluar.
+
+- `order_refund_pending` consulta `refund_due` de `private.checkout_financial_summary` del PR14 al leer el expediente. Un saldo positivo muestra la advertencia en todos los expedientes vinculados al pedido, incluso si procede de una cancelación, una transferencia tardía o un excedente. El aviso global por sí solo deja intactos los contadores de compromisos específicos.
+- `refund_pending` indica una obligación atribuible al expediente. Requiere saldo positivo y al menos una autorización efectiva vinculada en un pedido vigente. Tras un reintegro parcial, la atribución automática requiere que todas las autorizaciones efectivas correspondan al expediente y que no haya excedente. PR14 registra los pagos salientes a nivel del pedido. Si hay varios orígenes posibles, Administración debe revisar la imputación. En pedidos cancelados el aviso financiero se presenta a nivel del pedido.
+- El saldo cero despeja la alerta financiera al volver a consultar. Los compromisos materiales documentados mantienen su propio seguimiento. La constancia pública solo expone código, fecha y estado general.
 
 Las primeras 24 horas se evalúan con la comunicación del código y la adopción de medidas. Registrar el cumplimiento de una medida deja las demás pendientes. Administración indica la fecha efectiva del hecho en la zona horaria mostrada por el formulario. La base asigna la fecha inmutable de incorporación. Una corrección requiere administrador AAL2, evidencia, motivo, versión e identidad de operación. Agrega una fila vinculada al registro original. La proyección utiliza la última corrección válida. PostgreSQL rechaza fechas futuras, anteriores a la recepción y secuencias incompatibles entre una medida y su cumplimiento o entre coordinación y recepción física.
 
@@ -85,10 +89,10 @@ En correo se usa la consulta por identificador del mensaje. Solo se guarda la ca
 
 | Comprobación | Resultado | Naturaleza |
 |---|---:|---|
-| `withdrawal-postgres17.test.mjs` | 55 casos | PostgreSQL 17.12 real, conexiones independientes, roles y claims sintéticos |
+| `withdrawal-postgres17.test.mjs` | 61 casos | PostgreSQL 17.12 real, conexiones independientes, roles y claims sintéticos |
 | `withdrawal-upgrade.test.mjs` | 19 casos | Esquema histórico local con PR14, rollback de DDL+historial y conservación de filas sintéticas |
 | `withdrawal-edge.test.mjs` | 17 casos | Handlers reales, RPC y proveedor simulados |
-| `withdrawal-browser.test.mjs` | 16 grupos | Chrome headless real, 1280 y 390 px, frontend real, RPC sintéticas, red externa bloqueada |
+| `withdrawal-browser.test.mjs` | 17 grupos | Chrome headless real, 1280 y 390 px, frontend real, RPC sintéticas, red externa bloqueada |
 | Recepción externa en la interfaz | 3 casos | DOM y RPC sintéticos, incluido cierre de sesión con respuesta demorada |
 | Workers de correo comerciales | 25 casos | HTTP/Resend simulado, sin envíos |
 | `pnpm run test:checkout` | 154 casos + comprobación MFA | Regresiones existentes locales |
@@ -97,7 +101,7 @@ En correo se usa la consulta por identificador del mensaje. Solo se guarda la ca
 
 Los casos nuevos comprueban recepción sin pedido, tokens inválidos/vencidos/reutilizados, correo distinto, permisos/RLS/AAL, versiones, respuestas perdidas, dos conexiones simultáneas, conciliación bloqueante, rollback por fallo de auditoría, enlaces financieros sin mutaciones, correo caído, alertas, limitación y expiración antispam. Browser cubre doble clic, recarga, selección concurrente, cancelación sin RPC, cierre de sesión y privacidad del DOM. No se repitieron los módulos de Etapa C ajenos al cambio.
 
-Los resultados de la suite final están en `outputs/withdrawal-evidence-suite.log` y `outputs/withdrawal-evidence-browser.log`. Las pruebas de checkout, reintegros y sesiones de la revisión anterior se conservan como antecedente. Las regresiones de correo, checkout, reintegros y sesiones se registraron en `outputs/withdrawal-review-0.log` a `outputs/withdrawal-review-4.log`. Estos archivos quedan fuera de Git. Para reproducir los casos del módulo, ejecutar `pnpm run test:withdrawal` y `pnpm run test:withdrawal-browser`.
+En el SHA `01a007f7` se reprodujo la omisión de un excedente de 200, una recepción de 500 tras cancelar y una nueva obligación de 300 luego de compensar la anterior. También se reprodujo la atribución del mismo saldo de 100 a dos expedientes. Esta revisión ejecutó `node tests/withdrawal-postgres17.test.mjs`, `node tests/withdrawal-upgrade.test.mjs` y `node tests/withdrawal-browser.test.mjs`. Los resultados locales están en `outputs/withdrawal-finance-pg.log`, `outputs/withdrawal-finance-upgrade.log` y `outputs/withdrawal-finance-browser.log`. Las filas de Edge, formulario de recepción y correo corresponden a la ronda anterior. Las pruebas de checkout, reintegros y sesiones de la revisión anterior se conservan como antecedente. Las regresiones de correo, checkout, reintegros y sesiones se registraron en `outputs/withdrawal-review-0.log` a `outputs/withdrawal-review-4.log`. Estos archivos quedan fuera de Git. Para reproducir los casos del módulo, ejecutar `pnpm run test:withdrawal` y `pnpm run test:withdrawal-browser`.
 
 No se verificaron Auth/PostgREST/Edge desplegados, envío real, reputación del remitente, recepción en casillas, headers IP reales, lector de pantalla ni un sistema Supabase integral. PostgreSQL real no equivale a Supabase productivo; las pruebas locales no son checks de GitHub.
 

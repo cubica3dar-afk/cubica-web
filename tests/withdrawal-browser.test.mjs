@@ -131,13 +131,13 @@ try{
  await check('closed case shows outstanding work and sends dated evidence against the chosen original',async()=>{
    const id='11111111-1111-4111-8111-111111111111',mid='33333333-3333-4333-8333-333333333333';
    const note={id:mid,action:'record_measures',effective_at:'2026-12-10T16:00:00Z',recorded_at:'2026-12-12T14:00:00Z',material_required:true,evidence:'Compromiso sintético de restitución'};
-   const sample={request:{id,code:'ARR-SYNTHETIC',state:'closed',version:9},followup:{material_pending_count:1,material_status:'pending',pending_measure_ids:[mid],refund_pending:true,deadline_missed:false,provider_attention:true},current_evidence:[note],history:[{...note,at:note.recorded_at,details:{}}],mail:[],financial_links:[]};
+   const sample={request:{id,code:'ARR-SYNTHETIC',state:'closed',version:9},followup:{material_pending_count:1,material_status:'pending',pending_measure_ids:[mid],order_refund_pending:true,refund_pending:true,deadline_missed:false,provider_attention:true},current_evidence:[note],history:[{...note,at:note.recorded_at,details:{}}],mail:[],financial_links:[]};
    await evaluate('window.qaEvidenceDetail='+JSON.stringify(sample));
    const marker='cubica.withdrawal.admin.qa-owner.'+id;
    await evaluate("localStorage.removeItem("+JSON.stringify(marker)+");document.querySelector('.wd-admin article button').click()");
    await until("document.querySelector('.wd-admin h3')?.parentElement.textContent.includes('Hay compromisos pendientes')");
    const text=await evaluate("document.querySelector('.wd-admin h3').parentElement.textContent");
-   assert.match(text,/Reintegro vinculado pendiente · Sí/);assert.match(text,/Fecha efectiva/);assert.match(text,/Incorporado/);
+   assert.match(text,/Reintegro de este expediente · Pendiente por autorización vinculada/);assert.match(text,/Fecha efectiva/);assert.match(text,/Incorporado/);
    for(const [name,ref,material] of [['record_fulfillment','measure_id',null],['correct_evidence','evidence_id',null],['record_measures',null,'no'],['return',null,null]]){
     await evaluate("localStorage.removeItem("+JSON.stringify(marker)+");window.confirm=()=>true;{const a=document.querySelector('[aria-label=\"Acción administrativa\"]');a.value="+JSON.stringify(name)+";a.onchange();const f=a.form.elements;if(!f.evidence_target.disabled){f.evidence_target.value="+JSON.stringify(mid)+";f.evidence_target.onchange();}if(!f.material_required.disabled)f.material_required.value="+JSON.stringify(material||'')+";f.effective_at.value='2026-12-11T13:07';f.reason.value='Revisión sintética';f.evidence.value='Constancia sintética del hecho';a.form.requestSubmit();}true");
     await until("qaCalls.filter(c=>c.n==='admin_withdrawal_action').at(-1)?.a.p_action==="+JSON.stringify(name));
@@ -148,6 +148,25 @@ try{
     if(material) assert.equal(args.p_data.material_required,false);
     if(name==='return') assert.equal(args.p_data.return_status,'coordinated');
    }
+ });
+ await check('shared order balance prompts review without labeling an unrelated case as owing a refund',async()=>{
+   await evaluate(`(async()=>{
+     const details=window.qaEvidenceDetail;
+     details.followup={order_refund_pending:true,refund_pending:false,material_status:'not_required',pending_measure_ids:[]};
+     const rpc=cubicaSupabase.rpc;
+     cubicaSupabase.rpc=async(n,a)=>n==='admin_withdrawals'
+       ? {data:{items:[{...details.request,communication_alert:true,followup:details.followup}]}}
+       : rpc(n,a);
+     await cubicaWithdrawalAdmin.load();
+     document.querySelector('.wd-admin article button').click();
+   })()`);
+   await until("document.querySelector('.wd-admin h3')?.parentElement.textContent.includes('Asignación por revisar en el pedido')");
+   const alert=await evaluate("document.querySelector('.wd-admin article .wd-alert').textContent");
+   assert.match(alert,/El pedido tiene saldo por devolver/);
+   assert.doesNotMatch(alert,/Cumplimiento material pendiente|comunicaciones/);
+   const text=await evaluate("document.querySelector('.wd-admin h3').parentElement.textContent");
+   assert.match(text,/Saldo por devolver del pedido · Pendiente/);
+   assert.doesNotMatch(text,/Pendiente por autorización vinculada/);
  });
  assert.deepEqual(errors,[]);console.log('BROWSER PASS '+passed.length+' '+run);fs.writeFileSync(path.join(run,'report.json'),JSON.stringify({passed,errors,synthetic:true,externalNetworkBlocked:true}));
 }finally{try{await call('Browser.close');}catch{}ws?.close();chrome.kill();await new Promise(r=>server.close(r));}
