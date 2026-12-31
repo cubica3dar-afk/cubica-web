@@ -58,6 +58,20 @@
     const key = 'cubica.withdrawal.intake.' + owner;
     const attempts = window.cubicaWithdrawalAttempts;
     let busy = false;
+    const reread = element('button', 'Consultar versión vigente');
+    reread.type = 'button';
+    reread.hidden = true;
+    form.append(reread);
+    reread.onclick = () => apply(async () => {
+      const target = code.value.trim().toUpperCase();
+      if (!target) return;
+      const page = await rpc('admin_withdrawals', { p_search: target, p_state: '', p_offset: 0 });
+      if (!current() || code.value.trim().toUpperCase() !== target) return;
+      const match = page.items.find(item => item.code === target);
+      status.textContent = match
+        ? 'Versión vigente: ' + match.version + '. Revisá el expediente antes de actualizar el campo de versión.'
+        : 'No se encontró el expediente. Verificá el código.';
+    });
 
     async function apply(fn) {
       if (busy || !current()) return;
@@ -95,10 +109,22 @@
           status.textContent = 'Ya existe una incorporación pendiente en este perfil. Conciliá antes de continuar.';
           return;
         }
-        const result = await rpc('admin_withdrawal_intake', { ...args, p_operation: uuid });
+        let result;
+        try {
+          result = await rpc('admin_withdrawal_intake', { ...args, p_operation: uuid });
+        } catch (error) {
+          if (!current()) return;
+          if (error?.code !== 'PT409' || error.message !== 'version_conflict') throw error;
+          await attempts.removeIf(key, uuid);
+          if (!current()) return;
+          reread.hidden = false;
+          status.textContent = 'La versión cambió. No se registró la recepción. Consultá la versión vigente antes de continuar.';
+          return;
+        }
         if (!current()) return;
         await attempts.removeIf(key, uuid);
         if (!current()) return;
+        reread.hidden = true;
         form.reset(); channel.onchange(); code.oninput();
         version.required = false;
         status.textContent = 'Recepción registrada en el expediente ' + result.request.code;

@@ -132,7 +132,7 @@ export async function testWithdrawalEvidence({db,test,assert,auth,lookup,verify,
       }
       await a.query('commit');
     } catch(error){await a.query('rollback');throw error;}
-    assert.equal(await contender,'40001');assert.ok(blocked,'PostgreSQL observed lock wait on independent connection');
+    assert.equal(await contender,'PT409');assert.ok(blocked,'PostgreSQL observed lock wait on independent connection');
     const replay=await action(db,id,version,op,'record_fulfillment',data);
     assert.equal(replay.request.version,version+1);assert.equal(replay.history.filter(h=>h.action==='record_fulfillment').length,1);
     assert.equal(replay.followup.material_pending_count,0);

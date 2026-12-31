@@ -285,7 +285,7 @@ begin
  select * into prior from private.withdrawal_history where operation_id=p_operation;
  if found then if prior.request_id<>p_id or prior.payload_hash<>h then raise exception 'operation_conflict';end if;return public.admin_withdrawal_detail(p_id);end if;
  select * into r from private.withdrawal_requests where id=p_id for update;
- if not found or r.version is distinct from p_version then raise exception 'version_conflict' using errcode='40001';end if;
+ if not found or r.version is distinct from p_version then raise exception 'version_conflict' using errcode='PT409';end if;
  if (p_data ? 'effective_at' and p_action not in ('manual_communication','record_measures','record_fulfillment','correct_evidence','return'))
  or (p_data ? 'material_required' and p_action not in ('record_measures','correct_evidence'))
  or (p_data ? 'evidence_id' and p_action<>'correct_evidence')
@@ -568,7 +568,7 @@ begin
  if existing_code<>'' then
   select * into r from private.withdrawal_requests where code=existing_code for update;
   if not found or r.email<>normalized_email then raise exception 'case_or_contact_mismatch';end if;
-  if r.version is distinct from p_version then raise exception 'version_conflict' using errcode='40001';end if;
+  if r.version is distinct from p_version then raise exception 'version_conflict' using errcode='PT409';end if;
   update private.withdrawal_requests set version=version+1 where id=r.id;
  else
   select exists(select 1 from private.withdrawal_requests q where q.email=normalized_email or

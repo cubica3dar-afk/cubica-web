@@ -1,7 +1,10 @@
 const cfg = { ...window.CUBICA_CONFIG, ...window.CUBICA_WITHDRAWAL_CONFIG };
 const attempts = window.cubicaWithdrawalAttempts;
 const storageKey = 'cubica.withdrawal.attempt.v1';
-const epochKey = 'cubica.withdrawal.epoch.v1';
+// Broadcast invalidations only. The marker and its secret never leave IndexedDB here.
+let channel;
+try { channel = new BroadcastChannel('cubica-withdrawal-changes'); } catch {}
+const storageMessage = 'No pudimos acceder al seguimiento en este navegador. Podés enviar la solicitud por el correo alternativo. Conservá la constancia si ya la recibiste.';
 const byId = id => document.getElementById(id);
 const form = byId('withdrawal-form'), receipt = byId('wd-receipt');
 const setStatus = message => { byId('wd-status').textContent = message; };
@@ -10,8 +13,7 @@ const verification = { id: fragment.get('id'), token: fragment.get('verify') };
 history.replaceState(null, '', location.pathname);
 let pending = null, shownMarker = null, confirmed = false, acknowledged = null, busy = false, view = 0;
 const readMarker = () => attempts.read(storageKey);
-const epoch = () => attempts.read(epochKey);
-const isCurrent = (ticket, marker) => ticket === view && readMarker() === marker;
+const isCurrent = async (ticket, marker) => (await readMarker()) === marker && ticket === view;
 
 function parseMarker(value) {
   const result = JSON.parse(value);
@@ -62,7 +64,7 @@ async function run(fn) {
         ? 'No pudimos confirmar la verificación. Escribinos por el canal alternativo indicando tu código.'
         : 'No pudimos confirmar el resultado. Consultá el intento existente antes de reintentar. También podés usar el correo alternativo.');
     } else {
-      setStatus('No pudimos acceder al seguimiento en este navegador. Podés enviar la solicitud por el correo alternativo. Conservá la constancia si ya la recibiste.');
+      setStatus(storageMessage);
     }
   } finally {
     busy = false;
@@ -71,7 +73,7 @@ async function run(fn) {
 }
 async function lookup(marker, ticket) {
   const result = await call({ ...parseMarker(marker), action: 'lookup' });
-  if (!isCurrent(ticket, marker)) return;
+  if (!await isCurrent(ticket, marker)) return;
   if (result) paint(result, marker);
   else {
     acknowledged = marker;
@@ -82,14 +84,15 @@ form.onsubmit = event => {
   event.preventDefault();
   run(async ticket => {
     if (confirmed) return;
-    const expectedEpoch = epoch();
+    const expected = shownMarker;
     let created = false;
     const marker = await attempts.update(storageKey, value => {
-      if (ticket !== view || epoch() !== expectedEpoch) throw Error('stale_view');
+      if (ticket !== view || (expected && expected !== value)) throw Error('stale_view');
       if (value) return value;
       created = true; return createMarker();
     });
-    if (!isCurrent(ticket, marker)) return;
+    if (created) channel?.postMessage(null);
+    if (!await isCurrent(ticket, marker)) return;
     shownMarker = marker;
     byId('forget').hidden = false;
     if (!created && pending?.id !== parseMarker(marker).id && acknowledged !== marker) {
@@ -100,11 +103,12 @@ form.onsubmit = event => {
     pending ??= { ...parseMarker(marker), action: 'receive', email: fields.get('email'), order: fields.get('order'), description: fields.get('description'), website: fields.get('website') };
     setStatus('Enviando solicitud…');
     const result = await call(pending);
-    if (isCurrent(ticket, marker)) paint(result, marker);
+    if (await isCurrent(ticket, marker)) paint(result, marker);
   });
 };
 byId('recover').onclick = () => run(async ticket => {
-  const marker = readMarker();
+  const marker = await readMarker();
+  if (ticket !== view) return;
   if (!marker) { setStatus('No hay un intento guardado en este navegador.'); return; }
   shownMarker = marker; byId('forget').hidden = false;
   await lookup(marker, ticket);
@@ -126,36 +130,42 @@ async function discardLocal(independent) {
     ? '¿Iniciar otra solicitud independiente? Guardá la constancia anterior. Se quitará su acceso de este navegador.'
     : '¿Quitar el acceso local de este navegador y sus pestañas? La solicitud seguirá registrada. Guardá la constancia si necesitás el código.';
   if (!confirm(prompt)) return;
-  // Invalidate UI and delayed responses before waiting for cross-tab serialization.
-  clearView(independent ? 'Ahora podés preparar otra solicitud.' : 'Se quitó el acceso local. La solicitud recibida sigue registrada.');
+  // Invalidate in-flight responses immediately. Do not announce deletion before commit.
+  clearView('');
   verification.token = null;
-  if (!expected) return;
   try {
-    await attempts.update(storageKey, value => {
-      if (value !== expected) return value; // An old tab may not erase a newer identity.
-      localStorage.setItem(epochKey, crypto.randomUUID());
-      return null;
-    });
+    if (expected) {
+      await attempts.removeIf(storageKey, expected);
+      channel?.postMessage(null);
+    }
+    setStatus(independent ? 'Ahora podés preparar otra solicitud.' : 'Se quitó el acceso local. La solicitud recibida sigue registrada.');
   } catch {
     setStatus('No pudimos confirmar la limpieza de este navegador. Borrá los datos de este sitio desde la configuración del navegador.');
   }
 }
 byId('new-request').onclick = () => discardLocal(true);
 byId('forget').onclick = () => discardLocal(false);
-window.addEventListener('storage', event => {
-  if (event.storageArea !== localStorage || ![null, storageKey, epochKey].includes(event.key)) return;
-  const marker = readMarker();
-  if (shownMarker && shownMarker !== marker) {
-    clearView('El acceso local cambió en otra pestaña. La recepción registrada sigue vigente.');
+async function syncMarker() {
+  if (verification.token) return;
+  const ticket = view;
+  try {
+    const marker = await readMarker();
+    if (ticket !== view) return;
+    if (shownMarker && shownMarker !== marker) {
+      clearView('El acceso local cambió en otra pestaña. La recepción registrada sigue vigente.');
+    }
+    if (marker && !shownMarker && !confirmed && !busy) {
+      shownMarker = marker; byId('forget').hidden = false;
+      setStatus('Hay un intento en este navegador. Consultá su resultado antes de volver a enviar.');
+    }
+  } catch {
+    if (ticket === view) clearView(storageMessage);
   }
-  if (marker && !verification.token && !shownMarker) {
-    shownMarker = marker; byId('forget').hidden = false;
-    setStatus('Hay un intento en este navegador. Consultá su resultado antes de volver a enviar.');
-  }
-});
-window.addEventListener('pageshow', event => {
-  if (event.persisted && shownMarker && readMarker() !== shownMarker) clearView('El acceso local cambió mientras esta página estaba cerrada.');
-});
+}
+if (channel) channel.onmessage = syncMarker;
+window.addEventListener('pageshow', event => { if (event.persisted) syncMarker(); });
+window.addEventListener('focus', syncMarker);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncMarker(); });
 if (verification.token) {
   form.hidden = true; byId('verification').hidden = false;
   byId('verify').onclick = () => run(async ticket => {
@@ -163,15 +173,13 @@ if (verification.token) {
     if (ticket !== view) return;
     verification.token = null; byId('verification').hidden = true;
     let relatedMarker = null;
-    try { const saved = readMarker(); if (saved && parseMarker(saved).id === verification.id) relatedMarker = saved; } catch {}
+    try { const saved = await readMarker(); if (saved && parseMarker(saved).id === verification.id) relatedMarker = saved; } catch {}
+    if (ticket !== view) return;
     paint(result, relatedMarker);
     setStatus('Correo verificado. La fecha de recepción original se conserva.');
   });
 } else {
-  try {
-    shownMarker = readMarker();
-    if (shownMarker) { byId('forget').hidden = false; setStatus('Hay un intento previo en este navegador. Consultá su resultado antes de volver a enviar.'); }
-  } catch { setStatus('Si el navegador no permite guardar la identidad del intento, usá el correo alternativo.'); }
+  syncMarker();
 }
 const contact = cfg.withdrawalContact;
 if (typeof contact === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {

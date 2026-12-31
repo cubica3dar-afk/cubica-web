@@ -118,15 +118,37 @@ async function load(){if(!allowed())return;const g=++generation,owner=session.su
  async function open(id){if(operation&&operation.id!==id&&!confirm('Hay una operación sin confirmar. Su identidad permanece guardada; ¿cambiar de solicitud?'))return;if(selected!==id)operation=null;selected=id;const revision=++detailRevision,detailCurrent=()=>current()&&revision===detailRevision&&selected===id;detail.querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=true);try{const r=await rpc('admin_withdrawal_detail',{p_id:id});if(!detailCurrent())return;if(!r?.request)throw Error('missing');renderDetail(r,detail);const note=el('p','No se cancelan pedidos ni se generan obligaciones automáticamente. Usá el circuito financiero existente y vinculá el movimiento. Antes de crear otra obligación, revisá los saldos y las solicitudes del mismo pedido. La devolución física no aumenta el stock.');detail.append(note);
  const f=el('form'),action=el('select');for(const [v,label]of [['processing','Iniciar tramitación'],['verify_assisted','Registrar verificación asistida por correo'],['link_order','Vincular pedido'],['link_movement','Vincular movimiento financiero existente'],['return','Registrar restitución física'],['resolve','Registrar resolución y comunicar'],['record_measures','Registrar medidas adoptadas'],['record_fulfillment','Registrar cumplimiento material'],['correct_evidence','Corregir una evidencia registrada'],['unlink_order','Desvincular pedido incorrecto'],['unlink_movement','Desvincular movimiento incorrecto'],['relate_duplicate','Relacionar con expediente principal'],['unlink_duplicate','Corregir relación entre expedientes'], ['manual_communication','Registrar comunicación alternativa realizada'],['close','Cerrar gestión']]){const o=el('option',label);o.value=v;action.append(o);}f.append(action);const inputs={};for(const [name,label]of [['reason','Motivo interno / evidencia'],['canonical_code','Código del expediente principal'], ['order_id','ID de pedido (solo para vincular)'],['identity_evidence','Evidencia de identidad si el correo es diferente'],['movement_id','ID de movimiento financiero existente'],['public_text','Respuesta pública al solicitante (sin datos privados)'],['evidence','Evidencia de la acción realizada']]){const l=el('label',label),i=el('textarea');i.name=name;i.maxLength=2000;l.append(i);f.append(l);inputs[name]=i;}
  const ret=el('select');for(const v of ['coordinated','received_for_inspection']){const o=el('option',label(v));o.value=v;ret.append(o);}f.append(ret);const purpose=el('select');purpose.setAttribute('aria-label','Objeto de la comunicación realizada');for(const [value,title] of [['receipt','Comunicación del código'],['resolution','Comunicación de la resolución']]){const option=el('option',title);option.value=value;purpose.append(option);}f.append(purpose);const emailLabel=el('label','Verifiqué una respuesta recibida desde el correo de contacto. Esto no es una aprobación del derecho de arrepentimiento.'),emailConfirmed=el('input');emailConfirmed.type='checkbox';emailLabel.prepend(emailConfirmed);f.append(emailLabel);const save=el('button','Confirmar acción administrativa');save.type='submit';f.append(save);detail.append(f);const fields={processing:['reason'],verify_assisted:['reason','evidence'],link_order:['reason','order_id','identity_evidence'],link_movement:['reason','movement_id'],return:['reason'],resolve:['reason','public_text'],manual_communication:['reason','evidence'],record_measures:['reason','evidence'],record_fulfillment:['reason','evidence'],correct_evidence:['reason','evidence'],unlink_order:['reason','order_id'],unlink_movement:['reason','movement_id'],relate_duplicate:['reason','canonical_code','evidence'],unlink_duplicate:['reason','canonical_code'], close:['reason']};const evidenceControls=mountEvidenceControls(f,r);action.onchange=()=>{evidenceControls.show(action.value);for(const [name,input]of Object.entries(inputs))input.parentElement.hidden=!fields[action.value].includes(name);emailLabel.hidden=action.value!=='verify_assisted';ret.hidden=action.value!=='return';purpose.hidden=action.value!=='manual_communication';};action.onchange();
- action.setAttribute('aria-label','Acción administrativa');ret.setAttribute('aria-label','Restitución física');const storageKey='cubica.withdrawal.admin.'+owner+'.'+id;let marker;try{marker=localStorage.getItem(storageKey);}catch{}if(marker)message.textContent='Hay una identidad administrativa pendiente. Revisá el historial y conciliá antes de iniciar otra operación.';
+ action.setAttribute('aria-label','Acción administrativa');ret.setAttribute('aria-label','Restitución física');const storageKey='cubica.withdrawal.admin.'+owner+'.'+id;
  const attempts = window.cubicaWithdrawalAttempts;
+ let stale = false;
+ save.disabled = true;
+ try {
+   const marker = await attempts.read(storageKey);
+   if (!detailCurrent()) return;
+   if (marker) message.textContent='Hay una identidad administrativa pendiente. Revisá el historial y conciliá antes de iniciar otra operación.';
+ } catch {
+   if (detailCurrent()) {
+     save.disabled = true;
+     message.textContent = 'No se puede guardar la identidad en este navegador. La consulta sigue disponible.';
+   }
+   return;
+ }
+ save.disabled = false;
+ const reload = button('Releer expediente', async () => {
+   if (!detailCurrent() || !confirm('¿Descartar los campos locales y consultar la versión vigente?')) return;
+   await open(id);
+   if (current()) await refresh();
+ }, detail);
+ reload.hidden = true;
  button('Conciliar operación pendiente', async () => {
    if (!detailCurrent()) return;
    try {
-     const key = attempts.read(storageKey);
+     const key = await attempts.read(storageKey);
+     if (!detailCurrent()) return;
      if (!key) { message.textContent = 'No hay operación pendiente.'; return; }
      const fresh = await rpc('admin_withdrawal_detail', { p_id: id });
-     if (!detailCurrent() || attempts.read(storageKey) !== key) return;
+     const latest = await attempts.read(storageKey);
+     if (!detailCurrent() || latest !== key) return;
      const recorded = fresh.history.some(h => h.operation_id === key);
      if (!recorded) {
        if (!confirm('El resultado sigue desconocido. ¿Resolver este intento? Se esperará la operación en curso o se bloqueará su llegada tardía.')) return;
@@ -143,7 +165,8 @@ async function load(){if(!allowed())return;const g=++generation,owner=session.su
    save.disabled = true;
    let submitted;
    try {
-     const expected = attempts.read(storageKey);
+     const expected = await attempts.read(storageKey);
+     if (!detailCurrent()) return;
      if (expected && (!operation || operation.id !== id || operation.uuid !== expected)) {
        message.textContent = 'Conciliá el intento anterior antes de iniciar otra operación.'; return;
      }
@@ -168,9 +191,19 @@ async function load(){if(!allowed())return;const g=++generation,owner=session.su
      if (!detailCurrent()) return;
      await attempts.removeIf(storageKey, submitted.uuid);
      if (detailCurrent()) { operation = null; await open(id); await refresh(); }
-   } catch {
-     if (detailCurrent()) message.textContent = 'Resultado no confirmado o versión obsoleta. Consultá el historial y conciliá el intento.';
-   } finally { if (detailCurrent()) save.disabled = false; }
+   } catch (error) {
+     if (!detailCurrent()) return;
+     if (submitted && error?.code === 'PT409' && error.message === 'version_conflict') {
+       stale = true;
+       operation = null;
+       reload.hidden = false;
+       message.textContent = 'La versión cambió. No se aplicó tu acción. Releé el expediente antes de continuar.';
+       try { await attempts.removeIf(storageKey, submitted.uuid); }
+       catch { if (detailCurrent()) message.textContent += ' Conciliá la identidad pendiente.'; }
+     } else {
+       message.textContent = 'Resultado no confirmado. Consultá el historial y conciliá el intento.';
+     }
+   } finally { if (detailCurrent()) save.disabled = stale; }
  };
  }catch{if(detailCurrent())message.textContent='No se pudo abrir la solicitud.';}}
  window.cubicaWithdrawalIntake?.mount(host,{owner,rpc,current,refresh,open});button('Buscar',()=>{offset=0;refresh();});button('Anterior',()=>{offset=Math.max(0,offset-25);refresh();});button('Siguiente',()=>{offset+=25;refresh();});await refresh();}

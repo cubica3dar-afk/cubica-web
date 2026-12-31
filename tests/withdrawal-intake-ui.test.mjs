@@ -44,7 +44,9 @@ function setup(markers = new Map()) {
   return {
     byName,markers,calls,opened,loseAccess:()=>{active=false;},setRpc:fn=>{rpc=fn;},
     submit:()=>nodes.find(n=>n.tag==='form').onsubmit({preventDefault(){}}),
-    reconcile:()=>nodes.find(n=>n.type==='button').onclick()
+    reconcile:()=>nodes.find(n=>n.type==='button').onclick(),
+    reread:()=>nodes.find(n=>n.textContent==='Consultar versión vigente').onclick(),
+    status:()=>nodes.find(n=>n.role==='status').textContent
   };
 }
 
@@ -74,4 +76,28 @@ test('sign-out while an external intake is pending discards its late response',a
  f.setRpc(()=>new Promise(resolve=>{finish=resolve;}));f.submit();await tick();
  f.loseAccess();finish({request:{code:'QA-ONLY',id:'old-case'}});await tick();
  assert.deepEqual(f.opened,[]);assert.equal(f.markers.size,1);
+});
+
+test('external receipt PT409 frees only the rejected operation, keeps form and reads on demand',async()=>{
+ const f=setup();
+ f.byName('code').value='ARR-EXISTING';f.byName('version').value='3';
+ f.setRpc(async(n,args)=>{
+   if(n==='admin_withdrawal_intake') throw {code:'PT409',message:'version_conflict'};
+   assert.equal(n,'admin_withdrawals');assert.equal(args.p_search,'ARR-EXISTING');
+   return {items:[{code:args.p_search,version:4}]};
+ });
+ f.submit();await tick();
+ assert.equal(f.calls.length,1);assert.equal(f.markers.size,0);
+ assert.match(f.status(),/versión cambió/);
+ await f.reread();
+ assert.match(f.status(),/vigente: 4/);
+ assert.equal(f.calls.length,2);assert.equal(f.byName('version').value,'3');
+ assert.equal(f.byName('reference').value,'mail-qa-001');
+});
+
+test('other conflicts are ambiguous and keep the same pending UUID',async()=>{
+ const f=setup();f.setRpc(async()=>{throw {code:'23505',message:'version_conflict'};});
+ f.submit();await tick();f.submit();await tick();
+ assert.equal(f.calls.length,1);
+ assert.equal([...f.markers.values()][0],f.calls[0][1].p_operation);
 });

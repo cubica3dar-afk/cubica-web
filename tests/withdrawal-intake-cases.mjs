@@ -64,7 +64,7 @@ export async function testExternalIntake({db,test,assert,auth,receive,verify,det
   const args={p_operation:randomUUID(),p_email:email,p_source_ref:'original-mail-for-web',p_existing_code:webReceipt.code,p_version:1};
   await assert.rejects(intake({...args,p_existing_code:'',p_version:null}),/duplicate_review_required/);
   await assert.rejects(intake({...args,p_email:'unrelated@example.invalid'}),/case_or_contact_mismatch/);
-  await assert.rejects(intake({...args,p_version:0}),e=>e.code==='40001');
+  await assert.rejects(intake({...args,p_version:0}),e=>e.code==='PT409');
   const after=await intake(args);assert.equal(after.request.received_at,webReceipt.received_at);
   assert.equal(after.request.origin_channel,'web');assert.equal(after.request.version,2);assert.equal(await countMail(web),2);
   const effective=await scalar(db,'select private.withdrawal_first_received(r) v from private.withdrawal_requests r where id=$1',[web]);
